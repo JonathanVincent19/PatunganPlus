@@ -12,6 +12,8 @@ interface BottomSheetProps {
   description?: string;
   children: React.ReactNode;
   className?: string;
+  /** false: tanpa tombol tutup, klik di luar dan Escape tidak menutup panel. */
+  dismissible?: boolean;
 }
 
 export function BottomSheet({
@@ -21,8 +23,10 @@ export function BottomSheet({
   description,
   children,
   className,
+  dismissible = true,
 }: BottomSheetProps) {
   const titleId = React.useId();
+  const panelRef = React.useRef<HTMLDivElement>(null);
   const [mounted, setMounted] = React.useState(false);
 
   React.useEffect(() => {
@@ -33,7 +37,7 @@ export function BottomSheet({
     if (!open) return;
 
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
+      if (event.key === "Escape" && dismissible) {
         onClose();
       }
     };
@@ -49,7 +53,12 @@ export function BottomSheet({
       document.body.style.overflow = previousBodyOverflow;
       window.removeEventListener("keydown", handleKeyDown);
     };
-  }, [open, onClose]);
+  }, [open, onClose, dismissible]);
+  React.useEffect(() => {
+    if (!open || !mounted || dismissible) return;
+    // Panel wajib diisi: arahkan fokus ke dalam panel supaya pembaca layar langsung masuk.
+    panelRef.current?.focus();
+  }, [open, mounted, dismissible]);
 
   if (!open || !mounted) {
     return null;
@@ -61,11 +70,13 @@ export function BottomSheet({
       role="dialog"
       aria-modal="true"
       aria-labelledby={titleId}
-      onClick={onClose}
+      onClick={dismissible ? onClose : undefined}
     >
       <div
+        ref={panelRef}
+        tabIndex={-1}
         className={cn(
-          "grid max-h-[88dvh] w-full max-w-lg grid-rows-[auto_minmax(0,1fr)] overflow-hidden rounded-t-2xl border border-[#E7E0D5] bg-white shadow-sm sm:max-h-[90dvh] sm:rounded-2xl",
+          "grid max-h-[88dvh] outline-none w-full max-w-lg grid-rows-[auto_minmax(0,1fr)] overflow-hidden rounded-t-2xl border border-[#E7E0D5] bg-white shadow-sm sm:max-h-[90dvh] sm:rounded-2xl",
           className,
         )}
         onClick={(event) => event.stopPropagation()}
@@ -79,14 +90,16 @@ export function BottomSheet({
               <p className="mt-1 text-xs leading-relaxed text-[#5F5A52]">{description}</p>
             ) : null}
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Tutup panel"
-            className="inline-flex min-h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center rounded-[10px] text-[#8C857A] transition-[background-color,color] duration-150 ease-out hover:bg-[#F2EEE6] hover:text-[#1C1A17] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
-          >
-            <X className="h-5 w-5" strokeWidth={1.5} />
-          </button>
+          {dismissible ? (
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Tutup panel"
+              className="inline-flex min-h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center rounded-[10px] text-[#8C857A] transition-[background-color,color] duration-150 ease-out hover:bg-[#F2EEE6] hover:text-[#1C1A17] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
+            >
+              <X className="h-5 w-5" strokeWidth={1.5} />
+            </button>
+          ) : null}
         </div>
 
         <div

@@ -72,6 +72,34 @@ describe("Zod domain validators", () => {
     expect(tooFew.success).toBe(false);
   });
 
+  it("createRoomSchema hanya menerima rekening pembuat room dan menolak nama yang sama", () => {
+    const friendWithAccount = createRoomSchema.safeParse({
+      title: "Bukber",
+      participants: [
+        { name: "Ani", paymentMethod: "BCA", paymentAccount: "123" },
+        { name: "Budi", paymentMethod: "GoPay", paymentAccount: "0812" },
+      ],
+    });
+    expect(friendWithAccount.success).toBe(false);
+
+    for (const duplicate of ["ani", " ANI ", "A-ni"]) {
+      const result = createRoomSchema.safeParse({
+        title: "Bukber",
+        participants: [{ name: "Ani" }, { name: duplicate }],
+      });
+      expect(result.success, duplicate).toBe(false);
+    }
+
+    const distinct = createRoomSchema.safeParse({
+      title: "Bukber",
+      participants: [{ name: "Ani" }, { name: "Ani S" }, { name: "  Budi   Santoso " }],
+    });
+    expect(distinct.success).toBe(true);
+    if (distinct.success) {
+      expect(distinct.data.participants[2]?.name).toBe("Budi Santoso");
+    }
+  });
+
   it("saveBillSchema mengizinkan voucher 100% (grandTotal = 0) dan menolak diskon melebihi batas", () => {
     const voucher100 = saveBillSchema.safeParse({
       roomSlug: VALID_SLUG,
@@ -134,6 +162,7 @@ describe("Zod domain validators", () => {
         name: "Citi",
         paymentMethod: "GoPay",
         paymentAccount: "08123456789",
+        asSelf: true,
       }).success,
     ).toBe(true);
 

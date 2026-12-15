@@ -7,7 +7,8 @@ import { createRoomAction } from "@/actions/room";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { saveRoomIdentity } from "@/lib/utils/room-identity";
+import { listDuplicateParticipantNames } from "@/lib/formatters/participant-name";
+import { saveRoomHost, saveRoomIdentity } from "@/lib/utils/room-identity";
 import { MAX_PARTICIPANTS_PER_ROOM } from "@/lib/validators/limits";
 
 interface DraftParticipant {
@@ -16,6 +17,11 @@ interface DraftParticipant {
   paymentMethod: string;
   paymentAccount: string;
   showPayment: boolean;
+}
+
+interface DraftFriend {
+  localId: string;
+  name: string;
 }
 
 function createDraftParticipant(seed: number): DraftParticipant {
@@ -36,28 +42,15 @@ export function CreateRoomForm({ inSheet = false }: CreateRoomFormProps) {
   const router = useRouter();
   const [title, setTitle] = React.useState("");
   const [creator, setCreator] = React.useState<DraftParticipant>(() => createDraftParticipant(1));
-  const [extraFriends, setExtraFriends] = React.useState<DraftParticipant[]>([]);
+  const [extraFriends, setExtraFriends] = React.useState<DraftFriend[]>([]);
   const friendSeedRef = React.useRef(2);
   const [isPending, setIsPending] = React.useState(false);
   const [errorMessage, setErrorMessage] = React.useState<string | null>(null);
 
-  const duplicateParticipantNames = React.useMemo(() => {
-    const counts = new Map<string, { label: string; count: number }>();
-    for (const participant of [creator, ...extraFriends]) {
-      const trimmed = participant.name.trim();
-      if (!trimmed) continue;
-      const key = trimmed.toLowerCase();
-      const existing = counts.get(key);
-      if (existing) {
-        existing.count += 1;
-      } else {
-        counts.set(key, { label: trimmed, count: 1 });
-      }
-    }
-    return Array.from(counts.values())
-      .filter((entry) => entry.count >= 2)
-      .map((entry) => entry.label);
-  }, [creator, extraFriends]);
+  const duplicateParticipantNames = React.useMemo(
+    () => listDuplicateParticipantNames([creator.name, ...extraFriends.map((f) => f.name)]),
+    [creator.name, extraFriends],
+  );
 
   const handleUpdateCreator = (patch: Partial<Omit<DraftParticipant, "localId">>) => {
     setCreator((prev) => ({ ...prev, ...patch }));
@@ -67,17 +60,17 @@ export function CreateRoomForm({ inSheet = false }: CreateRoomFormProps) {
     if (1 + extraFriends.length >= MAX_PARTICIPANTS_PER_ROOM) return;
     const seed = friendSeedRef.current;
     friendSeedRef.current += 1;
-    setExtraFriends((prev) => [...prev, createDraftParticipant(seed)]);
+    setExtraFriends((prev) => [
+      ...prev,
+      { localId: `f-${seed}-${Math.random().toString(36).slice(2, 7)}`, name: "" },
+    ]);
   };
 
   const handleRemoveFriend = (localId: string) => {
     setExtraFriends((prev) => prev.filter((p) => p.localId !== localId));
   };
 
-  const handleUpdateFriend = (
-    localId: string,
-    patch: Partial<Omit<DraftParticipant, "localId">>,
-  ) => {
+  const handleUpdateFriend = (localId: string, patch: Partial<Omit<DraftFriend, "localId">>) => {
     setExtraFriends((prev) =>
       prev.map((p) => (p.localId === localId ? { ...p, ...patch } : p)),
     );
@@ -100,13 +93,24 @@ export function CreateRoomForm({ inSheet = false }: CreateRoomFormProps) {
       return;
     }
 
-    const participantsPayload = [creator, ...extraFriends.filter((f) => f.name.trim().length > 0)].map(
-      (p) => ({
-        name: p.name.trim(),
-        paymentMethod: p.paymentMethod.trim() || undefined,
-        paymentAccount: p.paymentAccount.trim() || undefined,
-      }),
-    );
+    if (duplicateParticipantNames.length > 0) {
+      setErrorMessage(
+        `Ada nama yang sama (${duplicateParticipantNames.join(", ")}). Tambahkan inisial atau panggilan supaya berbeda.`,
+      );
+      return;
+    }
+
+    // Hanya rekening pembuat room yang dikirim. Rekening teman diisi sendiri olehnya.
+    const participantsPayload = [
+      {
+        name: cleanedCreatorName,
+        paymentMethod: creator.paymentMethod.trim() || undefined,
+        paymentAccount: creator.paymentAccount.trim() || undefined,
+      },
+      ...extraFriends
+        .filter((f) => f.name.trim().length > 0)
+        .map((f) => ({ name: f.name.trim() })),
+    ];
 
     setIsPending(true);
     try {
@@ -122,6 +126,7 @@ export function CreateRoomForm({ inSheet = false }: CreateRoomFormProps) {
       }
 
       saveRoomIdentity(result.data.slug, result.data.creatorParticipantId);
+      saveRoomHost(result.data.slug, result.data.creatorParticipantId);
       router.push(`/room/${result.data.slug}`);
     } catch {
       setErrorMessage("Gagal terhubung ke server. Periksa koneksi internetmu lalu coba lagi.");
@@ -210,6 +215,9 @@ export function CreateRoomForm({ inSheet = false }: CreateRoomFormProps) {
         {extraFriends.length > 0 ? (
           <>
             <Label>Teman yang ditambahkan ({extraFriends.length})</Label>
+            <p className="-mt-1 text-xs leading-relaxed text-[var(--ink-muted)]">
+              Rekening teman diisi sendiri olehnya setelah masuk lewat link room
+            </p>
             <div className="space-y-2.5">
               {extraFriends.map((friend, index) => (
                 <div
@@ -231,29 +239,6 @@ export function CreateRoomForm({ inSheet = false }: CreateRoomFormProps) {
                       type="button"
                       variant="outline"
                       size="icon"
-                      aria-label={`Atur rekening teman ${index + 1}`}
-                      aria-expanded={friend.showPayment}
-                      onClick={() =>
-                        handleUpdateFriend(friend.localId, {
-                          showPayment: !friend.showPayment,
-                        })
-                      }
-                      disabled={isPending}
-                      title="Info rekening / e-wallet"
-                    >
-                      {friend.showPayment ? (
-                        <ChevronUp className="h-4 w-4" strokeWidth={1.5} />
-                      ) : (
-                        <Wallet
-                          className="h-4 w-4 text-[var(--ink-secondary)]"
-                          strokeWidth={1.5}
-                        />
-                      )}
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="icon"
                       aria-label={`Hapus teman ${index + 1}`}
                       onClick={() => handleRemoveFriend(friend.localId)}
                       disabled={isPending}
@@ -261,35 +246,6 @@ export function CreateRoomForm({ inSheet = false }: CreateRoomFormProps) {
                       <Trash2 className="h-4 w-4 text-[var(--owe)]" strokeWidth={1.5} />
                     </Button>
                   </div>
-
-                  {friend.showPayment ? (
-                    <div className="mt-2.5 grid grid-cols-1 gap-2 border-t border-[var(--border)] pt-2.5 sm:grid-cols-2">
-                      <Input
-                        aria-label={`Bank atau e-wallet teman ${index + 1}`}
-                        placeholder="Bank / E-Wallet (BCA, GoPay)"
-                        value={friend.paymentMethod}
-                        onChange={(e) =>
-                          handleUpdateFriend(friend.localId, {
-                            paymentMethod: e.target.value,
-                          })
-                        }
-                        maxLength={30}
-                        disabled={isPending}
-                      />
-                      <Input
-                        aria-label={`Nomor rekening teman ${index + 1}`}
-                        placeholder="No. Rekening / HP"
-                        value={friend.paymentAccount}
-                        onChange={(e) =>
-                          handleUpdateFriend(friend.localId, {
-                            paymentAccount: e.target.value,
-                          })
-                        }
-                        maxLength={60}
-                        disabled={isPending}
-                      />
-                    </div>
-                  ) : null}
                 </div>
               ))}
             </div>
@@ -310,8 +266,8 @@ export function CreateRoomForm({ inSheet = false }: CreateRoomFormProps) {
           <div className="flex items-start gap-2 rounded-xl border border-[#FCD34D] bg-[#FEF3C7] px-3.5 py-2.5 text-xs text-[#92400E]">
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#B45309]" strokeWidth={1.5} />
             <p className="leading-relaxed">
-              Ada nama peserta yang sama persis ({duplicateParticipantNames.join(", ")}). Tambahkan
-              panggilan atau inisial supaya tidak tertukar saat transfer.
+              Ada nama yang sama ({duplicateParticipantNames.join(", ")}). Tambahkan panggilan atau
+              inisial supaya tidak tertukar saat transfer.
             </p>
           </div>
         ) : null}

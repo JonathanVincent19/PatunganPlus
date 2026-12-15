@@ -7,6 +7,7 @@ import { getSupabaseAdmin } from "@/lib/supabase/admin";
 import { broadcastRoomUpdate } from "@/lib/supabase/broadcast";
 import { assertParticipantInRoom, getRoomBySlug } from "@/lib/supabase/room-queries";
 import { AVATAR_COLORS } from "@/lib/supabase/types";
+import { findParticipantWithSameName } from "@/lib/formatters/participant-name";
 import {
   deleteParticipantSchema,
   upsertParticipantSchema,
@@ -14,6 +15,18 @@ import {
   type UpsertParticipantInput,
 } from "@/lib/validators/participant";
 import { MAX_PARTICIPANTS_PER_ROOM } from "@/lib/validators/limits";
+
+interface DbParticipantIdentityRow {
+  id: string;
+  name: string;
+  payment_method: string | null;
+  payment_account: string | null;
+}
+
+function normalizePaymentValue(value: string | null | undefined): string | null {
+  const trimmed = value?.trim() ?? "";
+  return trimmed.length > 0 ? trimmed : null;
+}
 
 export async function upsertParticipantAction(
   input: UpsertParticipantInput,
@@ -42,14 +55,54 @@ export async function upsertParticipantAction(
     }
 
     const supabase = getSupabaseAdmin();
+    const { data: roomParticipants, error: listError } = await supabase
+      .from("participants")
+      .select("id, name, payment_method, payment_account")
+      .eq("room_id", room.id)
+      .returns<DbParticipantIdentityRow[]>();
+    if (listError || !roomParticipants) {
+      return {
+        ok: false,
+        code: "DB_ERROR",
+        error: "Gagal memuat peserta di Room ini.",
+      };
+    }
 
-    if (parsed.data.participantId) {
-      const ownsParticipant = await assertParticipantInRoom(room.id, parsed.data.participantId);
-      if (!ownsParticipant) {
+    const editingId = parsed.data.participantId ?? null;
+    const target = editingId ? roomParticipants.find((p) => p.id === editingId) : null;
+    if (editingId && !target) {
+      return {
+        ok: false,
+        code: "FORBIDDEN",
+        error: "Peserta tidak ditemukan di Room ini.",
+      };
+    }
+    if (!editingId && roomParticipants.length >= MAX_PARTICIPANTS_PER_ROOM) {
+      return {
+        ok: false,
+        code: "LIMIT_REACHED",
+        error: `Maksimal ${MAX_PARTICIPANTS_PER_ROOM} peserta per Room.`,
+      };
+    }
+
+    const sameName = findParticipantWithSameName(parsed.data.name, roomParticipants, editingId);
+    if (sameName) {
+      return {
+        ok: false,
+        code: "DUPLICATE_NAME",
+        error: `Nama "${sameName.name}" sudah ada di room ini. Tambahkan inisial atau panggilan supaya berbeda.`,
+      };
+    }
+
+    if (editingId && target) {
+      const paymentChanged =
+        normalizePaymentValue(target.payment_method) !== parsed.data.paymentMethod ||
+        normalizePaymentValue(target.payment_account) !== parsed.data.paymentAccount;
+      if (paymentChanged && parsed.data.actorParticipantId !== editingId) {
         return {
           ok: false,
           code: "FORBIDDEN",
-          error: "Peserta tidak ditemukan di Room ini.",
+          error: "Rekening hanya bisa diubah oleh pemiliknya.",
         };
       }
 
@@ -66,13 +119,11 @@ export async function upsertParticipantAction(
       if (parsed.data.avatarColor) {
         updatePayload.avatar_color = parsed.data.avatarColor;
       }
-
       const { error } = await supabase
         .from("participants")
         .update(updatePayload)
-        .eq("id", parsed.data.participantId)
+        .eq("id", editingId)
         .eq("room_id", room.id);
-
       if (error) {
         return {
           ok: false,
@@ -80,37 +131,18 @@ export async function upsertParticipantAction(
           error: "Gagal memperbarui data peserta.",
         };
       }
-
       await broadcastRoomUpdate(room.id, "participant", parsed.data.senderClientId);
       revalidatePath(`/room/${room.slug}`);
       return {
         ok: true,
-        data: { participantId: parsed.data.participantId },
-      };
-    }
-
-    const { count, error: countError } = await supabase
-      .from("participants")
-      .select("id", { count: "exact", head: true })
-      .eq("room_id", room.id);
-    if (countError) {
-      return {
-        ok: false,
-        code: "DB_ERROR",
-        error: "Gagal memeriksa jumlah peserta di Room ini.",
-      };
-    }
-    if ((count ?? 0) >= MAX_PARTICIPANTS_PER_ROOM) {
-      return {
-        ok: false,
-        code: "LIMIT_REACHED",
-        error: `Maksimal ${MAX_PARTICIPANTS_PER_ROOM} peserta per Room.`,
+        data: { participantId: editingId },
       };
     }
 
     const avatarColor =
-      parsed.data.avatarColor ?? AVATAR_COLORS[(count ?? 0) % AVATAR_COLORS.length] ?? "emerald";
-
+      parsed.data.avatarColor ??
+      AVATAR_COLORS[roomParticipants.length % AVATAR_COLORS.length] ??
+      "emerald";
     const { data: inserted, error: insertError } = await supabase
       .from("participants")
       .insert({
@@ -122,7 +154,6 @@ export async function upsertParticipantAction(
       })
       .select("id")
       .single<{ id: string }>();
-
     if (insertError || !inserted) {
       return {
         ok: false,
@@ -130,7 +161,6 @@ export async function upsertParticipantAction(
         error: "Gagal menambahkan peserta baru.",
       };
     }
-
     await broadcastRoomUpdate(room.id, "participant", parsed.data.senderClientId);
     revalidatePath(`/room/${room.slug}`);
     return {

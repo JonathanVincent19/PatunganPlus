@@ -53,7 +53,17 @@ import {
 import { cn } from "@/lib/utils";
 import { applyOptimisticClaim } from "@/lib/utils/optimistic-claims";
 import { applyOptimisticSettlementToggle } from "@/lib/utils/optimistic-settlements";
-import { loadRoomIdentity, saveRoomIdentity } from "@/lib/utils/room-identity";
+import {
+  getActiveParticipantIds,
+  getIdentityState,
+  resolveHostParticipantId,
+} from "@/lib/utils/identity-lock";
+import {
+  loadRoomHost,
+  loadRoomIdentity,
+  saveRoomHost,
+  saveRoomIdentity,
+} from "@/lib/utils/room-identity";
 
 type RoomTab = "bills" | "participants" | "summary";
 
@@ -97,6 +107,9 @@ export function RoomShell({
   const [activeParticipantId, setActiveParticipantId] = React.useState<string | null>(
     demoMode ? (snapshot.participants[0]?.id ?? null) : null,
   );
+  const [hostParticipantId, setHostParticipantId] = React.useState<string | null>(
+    demoMode ? (snapshot.participants[0]?.id ?? null) : null,
+  );
   const [identityPickerOpen, setIdentityPickerOpen] = React.useState(false);
   const [pendingClaimItemId, setPendingClaimItemId] = React.useState<string | null>(null);
   const [highlightedItemId, setHighlightedItemId] = React.useState<string | null>(null);
@@ -130,12 +143,33 @@ export function RoomShell({
     }, []),
   });
 
-  // Muat identitas aktif dari storage secara aman pasca hydration
+  // Muat identitas aktif dan status Host dari storage secara aman pasca hydration
   React.useEffect(() => {
-    const savedId = loadRoomIdentity(roomSnapshot.room.slug);
-    if (savedId && roomSnapshot.participants.some((p) => p.id === savedId)) {
+    const slug = roomSnapshot.room.slug;
+    const savedId = loadRoomIdentity(slug);
+    const storedHostId = loadRoomHost(slug);
+    const resolvedHostId = resolveHostParticipantId({
+      demoMode,
+      storedHostId,
+      savedIdentityId: savedId,
+      roomCreatedAt: roomSnapshot.room.createdAt,
+      participants: roomSnapshot.participants,
+    });
+    if (resolvedHostId && !storedHostId && !demoMode) {
+      // Room lama: simpan penanda supaya status Host tetap ada setelah berganti peran.
+      saveRoomHost(slug, resolvedHostId);
+    }
+    setHostParticipantId(resolvedHostId);
+
+    const hasParticipant = (id: string | null) =>
+      id !== null && roomSnapshot.participants.some((p) => p.id === id);
+    if (savedId && hasParticipant(savedId)) {
       setActiveParticipantId(savedId);
-      hasAutoPromptedSlugRef.current = roomSnapshot.room.slug;
+      hasAutoPromptedSlugRef.current = slug;
+    } else if (!demoMode && hasParticipant(resolvedHostId)) {
+      setActiveParticipantId(resolvedHostId);
+      if (resolvedHostId) saveRoomIdentity(slug, resolvedHostId);
+      hasAutoPromptedSlugRef.current = slug;
     } else if (!demoMode) {
       setActiveParticipantId((prev) =>
         prev && roomSnapshot.participants.some((p) => p.id === prev) ? prev : null,
@@ -145,7 +179,7 @@ export function RoomShell({
         setIdentityPickerOpen(true);
       }
     }
-  }, [roomSnapshot.room.slug, roomSnapshot.participants, demoMode]);
+  }, [roomSnapshot.room.slug, roomSnapshot.room.createdAt, roomSnapshot.participants, demoMode]);
 
   React.useEffect(() => {
     if (roomSnapshot.bills.length === 0) {
@@ -169,6 +203,18 @@ export function RoomShell({
   const activeParticipant = React.useMemo(
     () => (activeParticipantId ? participantMap.get(activeParticipantId) ?? null : null),
     [activeParticipantId, participantMap],
+  );
+
+  const identityState = React.useMemo(
+    () => getIdentityState(hostParticipantId, activeParticipant?.id ?? null),
+    [hostParticipantId, activeParticipant],
+  );
+  const hostParticipant = hostParticipantId
+    ? (participantMap.get(hostParticipantId) ?? null)
+    : null;
+  const activeParticipantIds = React.useMemo(
+    () => getActiveParticipantIds(roomSnapshot.bills),
+    [roomSnapshot.bills],
   );
 
   const activeBill = React.useMemo(
@@ -363,6 +409,7 @@ export function RoomShell({
     try {
       const result = await upsertParticipantAction({
         roomSlug: roomSnapshot.room.slug,
+        asSelf: true,
         name: trimmedName,
         paymentMethod: payload.paymentMethod,
         paymentAccount: payload.paymentAccount,
@@ -882,21 +929,23 @@ export function RoomShell({
         <IdentityBar
           participants={roomSnapshot.participants}
           activeParticipant={activeParticipant}
+          hostParticipant={hostParticipant}
+          isHost={identityState.isHost}
+          isActingAsOther={identityState.isActingAsOther}
+          canSwitchIdentity={identityState.canSwitchIdentity}
+          activeParticipantIds={activeParticipantIds}
           realtimeStatus={realtimeStatus}
           pickerOpen={identityPickerOpen}
           hasPendingClaim={Boolean(pendingClaimItemId)}
-          onOpenPicker={() => setIdentityPickerOpen(true)}
+          onOpenPicker={() => {
+            if (identityState.canSwitchIdentity) setIdentityPickerOpen(true);
+          }}
           onClosePicker={() => {
             setIdentityPickerOpen(false);
             setPendingClaimItemId(null);
           }}
           onSelectParticipant={handleSelectIdentity}
           onQuickJoin={handleQuickJoinParticipant}
-          onManageParticipants={() => {
-            setIdentityPickerOpen(false);
-            setPendingClaimItemId(null);
-            setActiveTab("participants");
-          }}
         />
       </header>
 
@@ -1209,6 +1258,11 @@ export function RoomShell({
             roomSlug={roomSnapshot.room.slug}
             participants={roomSnapshot.participants}
             bills={roomSnapshot.bills}
+            isHost={identityState.isHost}
+            hostParticipantId={hostParticipantId}
+            actorParticipantId={activeParticipant?.id ?? null}
+            selfParticipantId={identityState.selfParticipantId}
+            onRequireIdentity={() => setIdentityPickerOpen(true)}
             getSenderClientId={getClientId}
             onMutated={() => {
               void syncNow();
@@ -1232,6 +1286,7 @@ export function RoomShell({
             settlementResult={settlementResult}
             settlements={roomSnapshot.settlements}
             activeParticipantId={activeParticipant?.id ?? null}
+            selfParticipantId={identityState.selfParticipantId}
             unclaimedCount={unclaimedSummary.count}
             togglingTransferKey={togglingTransferKey}
             copiedWhatsApp={copiedWhatsApp}

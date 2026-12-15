@@ -35,6 +35,8 @@ interface SettlementViewProps {
   settlementResult: RoomSettlementResult;
   settlements: readonly SettlementRecord[];
   activeParticipantId: string | null;
+  /** Peserta yang rekeningnya boleh diedit dari browser ini. */
+  selfParticipantId: string | null;
   unclaimedCount: number;
   togglingTransferKey: string | null;
   copiedWhatsApp: boolean;
@@ -64,6 +66,7 @@ export function SettlementView({
   settlementResult,
   settlements,
   activeParticipantId,
+  selfParticipantId,
   unclaimedCount,
   togglingTransferKey,
   copiedWhatsApp,
@@ -430,15 +433,20 @@ export function SettlementView({
                           </button>
                         ) : null}
                       </div>
-                    ) : (
+                    ) : transfer.toParticipantId === selfParticipantId ? (
                       <button
                         type="button"
                         onClick={onGoToParticipants}
                         className="inline-flex min-h-11 w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-dashed border-[#E7E0D5] bg-[#FAF7F2] px-3 text-xs font-medium text-[#047857] transition-[background-color,border-color] duration-150 ease-out hover:border-[#047857] hover:bg-[#ECFDF5] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
                       >
                         <Wallet className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
-                        Tambah info rekening
+                        Isi rekeningmu biar gampang ditransfer
                       </button>
+                    ) : (
+                      <p className="flex items-center justify-center gap-1.5 rounded-xl bg-[#FAF7F2] px-3 py-2 text-center text-xs text-[#8C857A]">
+                        <Wallet className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
+                        {to?.name ?? "Penerima"} belum isi rekening
+                      </p>
                     )}
 
                     {!canToggleTransfer ? (

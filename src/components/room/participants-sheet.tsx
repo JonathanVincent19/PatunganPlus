@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { useRouter } from "next/navigation";
-import { AlertCircle, Loader2, Pencil, Plus, Trash2, Wallet } from "lucide-react";
+import { AlertCircle, Crown, Loader2, Pencil, Plus, Trash2, Wallet } from "lucide-react";
 import { deleteParticipantAction, upsertParticipantAction } from "@/actions/participant";
 import { AvatarBadge } from "@/components/room/avatar-badge";
 import { Badge } from "@/components/ui/badge";
@@ -10,27 +10,48 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { BottomSheet } from "@/components/ui/sheet";
+import {
+  findParticipantWithSameName,
+  listDuplicateParticipantNames,
+} from "@/lib/formatters/participant-name";
 import type { BillRecord, ParticipantRecord } from "@/lib/supabase/types";
 
 interface ParticipantsSheetProps {
   roomSlug: string;
   participants: ParticipantRecord[];
   bills: BillRecord[];
+  /** Browser ini adalah Host (pembuat room). */
+  isHost: boolean;
+  /** Peserta milik Host, hanya diketahui di browser Host. */
+  hostParticipantId: string | null;
+  /** Identitas yang sedang aktif. */
+  actorParticipantId: string | null;
+  /** Peserta yang rekeningnya boleh diedit dari browser ini. */
+  selfParticipantId: string | null;
+  onRequireIdentity: () => void;
   getSenderClientId?: () => string | undefined;
   onMutated?: () => void;
   onDemoActionBlocked?: () => void;
 }
 
+type EditorMode = "add" | "edit-self" | "edit-name";
+
 export function ParticipantsSheet({
   roomSlug,
   participants,
   bills,
+  isHost,
+  hostParticipantId,
+  actorParticipantId,
+  selfParticipantId,
+  onRequireIdentity,
   getSenderClientId,
   onMutated,
   onDemoActionBlocked,
 }: ParticipantsSheetProps) {
   const router = useRouter();
   const [editorOpen, setEditorOpen] = React.useState(false);
+  const [editorMode, setEditorMode] = React.useState<EditorMode>("add");
   const [editingParticipant, setEditingParticipant] = React.useState<ParticipantRecord | null>(null);
   const [name, setName] = React.useState("");
   const [paymentMethod, setPaymentMethod] = React.useState("");
@@ -40,6 +61,9 @@ export function ParticipantsSheet({
   const [confirmDeleteId, setConfirmDeleteId] = React.useState<string | null>(null);
   const [feedbackError, setFeedbackError] = React.useState<string | null>(null);
 
+  const creatorParticipantId = participants[0]?.id ?? null;
+  const showsPaymentFields = editorMode === "edit-self";
+
   const payerCounts = React.useMemo(() => {
     const counts = new Map<string, number>();
     for (const bill of bills) {
@@ -48,71 +72,60 @@ export function ParticipantsSheet({
     return counts;
   }, [bills]);
 
-  const duplicateParticipantNames = React.useMemo(() => {
-    const counts = new Map<string, { label: string; count: number }>();
-    for (const participant of participants) {
-      const trimmed = participant.name.trim();
-      if (!trimmed) continue;
-      const key = trimmed.toLowerCase();
-      const existing = counts.get(key);
-      if (existing) {
-        existing.count += 1;
-      } else {
-        counts.set(key, { label: trimmed, count: 1 });
-      }
-    }
-    return Array.from(counts.values())
-      .filter((entry) => entry.count >= 2)
-      .map((entry) => entry.label);
-  }, [participants]);
+  const duplicateParticipantNames = React.useMemo(
+    () => listDuplicateParticipantNames(participants.map((p) => p.name)),
+    [participants],
+  );
 
-  const openAddSheet = () => {
+  const sameNameParticipant = React.useMemo(
+    () =>
+      editorOpen
+        ? findParticipantWithSameName(name, participants, editingParticipant?.id ?? null)
+        : null,
+    [editorOpen, name, participants, editingParticipant],
+  );
+
+  const openEditor = (mode: EditorMode, participant: ParticipantRecord | null) => {
     if (onDemoActionBlocked) {
       onDemoActionBlocked();
       return;
     }
-    setEditingParticipant(null);
-    setName("");
-    setPaymentMethod("");
-    setPaymentAccount("");
-    setFeedbackError(null);
-    setEditorOpen(true);
-  };
-
-  const openEditSheet = (participant: ParticipantRecord) => {
-    if (onDemoActionBlocked) {
-      onDemoActionBlocked();
-      return;
-    }
+    setEditorMode(mode);
     setEditingParticipant(participant);
-    setName(participant.name);
-    setPaymentMethod(participant.paymentMethod ?? "");
-    setPaymentAccount(participant.paymentAccount ?? "");
+    setName(participant?.name ?? "");
+    setPaymentMethod(participant?.paymentMethod ?? "");
+    setPaymentAccount(participant?.paymentAccount ?? "");
     setFeedbackError(null);
     setEditorOpen(true);
   };
 
   const handleSave = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (sameNameParticipant) return;
     setFeedbackError(null);
     setIsSaving(true);
-
     try {
+      // Edit nama saja: kirim rekening yang tersimpan apa adanya supaya tidak dianggap berubah.
+      const nextPaymentMethod = showsPaymentFields
+        ? paymentMethod.trim() || null
+        : (editingParticipant?.paymentMethod ?? null);
+      const nextPaymentAccount = showsPaymentFields
+        ? paymentAccount.trim() || null
+        : (editingParticipant?.paymentAccount ?? null);
       const result = await upsertParticipantAction({
         roomSlug,
         participantId: editingParticipant?.id,
+        actorParticipantId: actorParticipantId ?? undefined,
         name: name.trim(),
-        paymentMethod: paymentMethod.trim() || null,
-        paymentAccount: paymentAccount.trim() || null,
+        paymentMethod: nextPaymentMethod,
+        paymentAccount: nextPaymentAccount,
         senderClientId: getSenderClientId?.(),
       });
-
       if (!result.ok) {
         setFeedbackError(result.error);
         setIsSaving(false);
         return;
       }
-
       setEditorOpen(false);
       setIsSaving(false);
       onMutated?.();
@@ -130,21 +143,18 @@ export function ParticipantsSheet({
     }
     setFeedbackError(null);
     setDeletingId(participantId);
-
     try {
       const result = await deleteParticipantAction({
         roomSlug,
         participantId,
         senderClientId: getSenderClientId?.(),
       });
-
       if (!result.ok) {
         setFeedbackError(result.error);
         setDeletingId(null);
         setConfirmDeleteId(null);
         return;
       }
-
       setDeletingId(null);
       setConfirmDeleteId(null);
       onMutated?.();
@@ -155,6 +165,18 @@ export function ParticipantsSheet({
     }
   };
 
+  const creatorName = participants[0]?.name ?? "host";
+  const editorTitle =
+    editorMode === "add"
+      ? "Tambah peserta baru"
+      : editorMode === "edit-self"
+        ? "Edit nama & rekeningmu"
+        : `Edit nama ${editingParticipant?.name ?? "peserta"}`;
+  const editorDescription =
+    editorMode === "edit-self"
+      ? "Info rekening opsional untuk memudahkan teman transfer saat beres-beres"
+      : "Rekening diisi sendiri oleh pemiliknya lewat link room";
+
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between gap-3">
@@ -163,14 +185,30 @@ export function ParticipantsSheet({
             Peserta room ({participants.length})
           </h2>
           <p className="mt-0.5 text-xs text-[#8C857A]">
-            Tambahkan bank atau e-wallet supaya teman gampang transfer saat beres-beres
+            Rekening diisi sendiri oleh masing-masing peserta
           </p>
         </div>
-        <Button type="button" size="sm" variant="outline" onClick={openAddSheet}>
-          <Plus className="h-4 w-4" strokeWidth={1.5} />
-          Tambah
-        </Button>
+        {isHost ? (
+          <Button type="button" size="sm" variant="outline" onClick={() => openEditor("add", null)}>
+            <Plus className="h-4 w-4" strokeWidth={1.5} />
+            Tambah
+          </Button>
+        ) : null}
       </div>
+
+      {!actorParticipantId ? (
+        <div className="flex items-center justify-between gap-3 rounded-xl border border-[#FCD34D] bg-[#FEF3C7] px-3.5 py-2.5 text-xs text-[#92400E]">
+          <span>Pilih namamu dulu untuk mengisi rekening.</span>
+          <Button type="button" size="sm" variant="outline" onClick={onRequireIdentity}>
+            Pilih nama
+          </Button>
+        </div>
+      ) : isHost && !selfParticipantId ? (
+        <div className="rounded-xl border border-[#E7E0D5] bg-[#FAF7F2] px-3.5 py-2.5 text-xs leading-relaxed text-[#5F5A52]">
+          Kamu sedang bertindak sebagai peserta lain. Kembali jadi dirimu sendiri untuk mengubah
+          rekeningmu.
+        </div>
+      ) : null}
 
       {feedbackError ? (
         <div
@@ -185,8 +223,10 @@ export function ParticipantsSheet({
         <div className="flex items-start gap-2 rounded-xl border border-[#FCD34D] bg-[#FEF3C7] px-3.5 py-2.5 text-xs text-[#92400E]">
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#B45309]" strokeWidth={1.5} />
           <p className="leading-relaxed">
-            Ada nama peserta yang sama persis ({duplicateParticipantNames.join(", ")}). Tambahkan
-            panggilan atau inisial supaya tidak tertukar saat transfer.
+            Ada nama peserta yang sama ({duplicateParticipantNames.join(", ")}).{" "}
+            {isHost
+              ? "Ganti salah satunya dengan panggilan atau inisial supaya tidak tertukar saat transfer."
+              : `Minta ${creatorName} membedakan namanya supaya tidak tertukar saat transfer.`}
           </p>
         </div>
       ) : null}
@@ -197,18 +237,26 @@ export function ParticipantsSheet({
             Baru kamu di room ini. Bagikan link room biar teman bisa tulis namanya sendiri, atau
             tambahkan manual lewat tombol Tambah
           </div>
+        ) : !isHost ? (
+          <div className="rounded-xl border border-dashed border-[#E7E0D5] bg-[#FAF7F2] px-4 py-3 text-xs leading-relaxed text-[#5F5A52]">
+            Ada teman yang belum masuk? Bagikan link room ke dia, atau minta {creatorName}{" "}
+            menambahkan namanya.
+          </div>
         ) : null}
+
         {participants.map((participant) => {
           const paidCount = payerCounts.get(participant.id) ?? 0;
           const isConfirming = confirmDeleteId === participant.id;
           const isDeleting = deletingId === participant.id;
           const hasPaymentInfo = Boolean(participant.paymentMethod || participant.paymentAccount);
+          const isSelf = participant.id === selfParticipantId;
+          const isCreator = participant.id === creatorParticipantId;
+          const canEditName = isSelf || isHost;
+          const canDelete =
+            isHost && participants.length > 1 && participant.id !== hostParticipantId;
 
           return (
-            <div
-              key={participant.id}
-              className="rounded-2xl border border-[#E7E0D5] bg-white p-4"
-            >
+            <div key={participant.id} className="rounded-2xl border border-[#E7E0D5] bg-white p-4">
               <div className="flex items-center justify-between gap-3">
                 <div className="flex min-w-0 items-center gap-3">
                   <AvatarBadge name={participant.name} color={participant.avatarColor} />
@@ -217,6 +265,13 @@ export function ParticipantsSheet({
                       <p className="truncate text-sm font-semibold text-[#1C1A17]">
                         {participant.name}
                       </p>
+                      {isSelf ? <Badge variant="secondary">Kamu</Badge> : null}
+                      {isCreator ? (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-[#D1FAE5] px-2 py-0.5 text-[10px] font-semibold text-[#065F46]">
+                          <Crown className="h-3 w-3" strokeWidth={1.75} />
+                          Host
+                        </span>
+                      ) : null}
                       {paidCount > 0 ? (
                         <Badge variant="success">Pembayar ({paidCount})</Badge>
                       ) : null}
@@ -230,32 +285,33 @@ export function ParticipantsSheet({
                             .join(" · ")}
                         </span>
                       </p>
-                    ) : (
+                    ) : isSelf ? (
                       <button
                         type="button"
-                        onClick={() => openEditSheet(participant)}
+                        onClick={() => openEditor("edit-self", participant)}
                         className="mt-1.5 inline-flex min-h-11 cursor-pointer items-center gap-1.5 rounded-xl border border-dashed border-[#E7E0D5] bg-[#FAF7F2] px-3 py-1.5 text-xs font-medium text-[#047857] transition-[background-color,border-color] duration-150 ease-out hover:border-[#047857] hover:bg-[#ECFDF5] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
                       >
                         <Wallet className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
                         Isi bank / no. rekening
                       </button>
+                    ) : (
+                      <p className="mt-1 text-xs text-[#8C857A]">Belum isi rekening</p>
                     )}
                   </div>
                 </div>
-
                 <div className="flex shrink-0 items-center gap-2">
-                  {hasPaymentInfo ? (
+                  {canEditName ? (
                     <Button
                       type="button"
                       variant="outline"
                       size="icon"
-                      aria-label={`Edit ${participant.name}`}
-                      onClick={() => openEditSheet(participant)}
+                      aria-label={isSelf ? "Edit nama dan rekeningmu" : `Edit nama ${participant.name}`}
+                      onClick={() => openEditor(isSelf ? "edit-self" : "edit-name", participant)}
                     >
                       <Pencil className="h-4 w-4 text-[var(--ink-secondary)]" strokeWidth={1.5} />
                     </Button>
                   ) : null}
-                  {participants.length > 1 ? (
+                  {canDelete ? (
                     <Button
                       type="button"
                       variant="outline"
@@ -313,8 +369,8 @@ export function ParticipantsSheet({
       <BottomSheet
         open={editorOpen}
         onClose={() => !isSaving && setEditorOpen(false)}
-        title={editingParticipant ? "Edit peserta" : "Tambah peserta baru"}
-        description="Info rekening opsional untuk memudahkan transfer saat settlement"
+        title={editorTitle}
+        description={editorDescription}
       >
         <form onSubmit={handleSave} className="space-y-4">
           <div className="space-y-1.5">
@@ -330,30 +386,44 @@ export function ParticipantsSheet({
             />
           </div>
 
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div className="space-y-1.5">
-              <Label htmlFor="participant-method">Bank / E-Wallet (opsional)</Label>
-              <Input
-                id="participant-method"
-                placeholder="BCA / Mandiri / GoPay"
-                value={paymentMethod}
-                onChange={(e) => setPaymentMethod(e.target.value)}
-                maxLength={30}
-                disabled={isSaving}
-              />
+          {sameNameParticipant ? (
+            <div className="rounded-xl border border-[#FCD34D] bg-[#FEF3C7] p-3 text-xs leading-relaxed text-[#92400E]">
+              Nama &ldquo;{sameNameParticipant.name}&rdquo; sudah ada di room. Tambahkan inisial atau
+              panggilan supaya berbeda, misalnya &ldquo;{sameNameParticipant.name} S&rdquo;.
             </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="participant-account">No. rekening / HP (opsional)</Label>
-              <Input
-                id="participant-account"
-                placeholder="1234567890"
-                value={paymentAccount}
-                onChange={(e) => setPaymentAccount(e.target.value)}
-                maxLength={60}
-                disabled={isSaving}
-              />
+          ) : null}
+
+          {showsPaymentFields ? (
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <Label htmlFor="participant-method">Bank / E-Wallet (opsional)</Label>
+                <Input
+                  id="participant-method"
+                  placeholder="BCA / Mandiri / GoPay"
+                  value={paymentMethod}
+                  onChange={(e) => setPaymentMethod(e.target.value)}
+                  maxLength={30}
+                  disabled={isSaving}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="participant-account">No. rekening / HP (opsional)</Label>
+                <Input
+                  id="participant-account"
+                  placeholder="1234567890"
+                  value={paymentAccount}
+                  onChange={(e) => setPaymentAccount(e.target.value)}
+                  maxLength={60}
+                  disabled={isSaving}
+                />
+              </div>
             </div>
-          </div>
+          ) : (
+            <p className="rounded-xl bg-[#FAF7F2] px-3.5 py-2.5 text-xs leading-relaxed text-[#5F5A52]">
+              Rekening {editorMode === "add" ? "teman ini" : (editingParticipant?.name ?? "peserta")}{" "}
+              diisi sendiri olehnya setelah masuk lewat link room.
+            </p>
+          )}
 
           {feedbackError ? (
             <div
@@ -374,14 +444,18 @@ export function ParticipantsSheet({
             >
               Batal
             </Button>
-            <Button type="submit" className="flex-1" disabled={isSaving}>
+            <Button
+              type="submit"
+              className="flex-1"
+              disabled={isSaving || name.trim().length === 0 || sameNameParticipant !== null}
+            >
               {isSaving ? (
                 <>
                   <Loader2 className="h-4 w-4 animate-spin" strokeWidth={1.5} />
                   Menyimpan...
                 </>
               ) : (
-                "Simpan peserta"
+                "Simpan"
               )}
             </Button>
           </div>

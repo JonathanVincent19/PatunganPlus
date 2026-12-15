@@ -49,3 +49,27 @@ export function saveRoomIdentity(roomSlug: string, participantId: string): void 
     // Abaikan bila sessionStorage diblokir
   }
 }
+export function getHostStorageKey(roomSlug: string): string {
+  return `patungan_host:${roomSlug}`;
+}
+/** ID peserta milik Host yang tersimpan di browser ini (browser pembuat room). */
+export function loadRoomHost(roomSlug: string): string | null {
+  if (typeof window === "undefined") {
+    return null;
+  }
+  try {
+    return window.localStorage.getItem(getHostStorageKey(roomSlug));
+  } catch {
+    return null;
+  }
+}
+export function saveRoomHost(roomSlug: string, participantId: string): void {
+  if (typeof window === "undefined") {
+    return;
+  }
+  try {
+    window.localStorage.setItem(getHostStorageKey(roomSlug), participantId);
+  } catch {
+    // Abaikan bila localStorage diblokir
+  }
+}
