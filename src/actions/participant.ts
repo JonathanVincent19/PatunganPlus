@@ -17,7 +17,7 @@ import { MAX_PARTICIPANTS_PER_ROOM } from "@/lib/validators/limits";
 
 export async function upsertParticipantAction(
   input: UpsertParticipantInput,
-): Promise<ActionResult<{ participantId: string }>> {
+): Promise<ActionResult<{ participantId: string; avatarColor?: string }>> {
   const parsed = upsertParticipantSchema.safeParse(input);
   if (!parsed.success) {
     return {
@@ -109,7 +109,7 @@ export async function upsertParticipantAction(
     }
 
     const avatarColor =
-      parsed.data.avatarColor ?? AVATAR_COLORS[(count ?? 0) % AVATAR_COLORS.length];
+      parsed.data.avatarColor ?? AVATAR_COLORS[(count ?? 0) % AVATAR_COLORS.length] ?? "emerald";
 
     const { data: inserted, error: insertError } = await supabase
       .from("participants")
@@ -135,7 +135,7 @@ export async function upsertParticipantAction(
     revalidatePath(`/room/${room.slug}`);
     return {
       ok: true,
-      data: { participantId: inserted.id },
+      data: { participantId: inserted.id, avatarColor },
     };
   } catch {
     return {
@@ -203,6 +203,27 @@ export async function deleteParticipantAction(
         code: "PARTICIPANT_IS_PAYER",
         error:
           "Peserta ini tercatat sebagai pembayar struk. Ubah pembayar struk terlebih dahulu sebelum menghapusnya.",
+      };
+    }
+
+    const { count: totalParticipantsCount, error: totalCountError } = await supabase
+      .from("participants")
+      .select("id", { count: "exact", head: true })
+      .eq("room_id", room.id);
+
+    if (totalCountError) {
+      return {
+        ok: false,
+        code: "DB_ERROR",
+        error: "Gagal memeriksa jumlah peserta di Room ini.",
+      };
+    }
+
+    if ((totalParticipantsCount ?? 0) <= 1) {
+      return {
+        ok: false,
+        code: "MIN_PARTICIPANTS",
+        error: "Room harus memiliki minimal 1 peserta.",
       };
     }
 

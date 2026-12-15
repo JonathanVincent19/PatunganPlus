@@ -39,7 +39,18 @@ describe("env parsers", () => {
 });
 
 describe("Zod domain validators", () => {
-  it("createRoomSchema mewajibkan minimal 2 peserta & menormalisasi info rekening kosong menjadi null", () => {
+  it("createRoomSchema mengizinkan minimal 1 peserta, menolak 0 peserta & menormalisasi info rekening kosong menjadi null", () => {
+    const soloOk = createRoomSchema.safeParse({
+      title: "  Nongkrong  ",
+      participants: [{ name: "Ani" }],
+    });
+    expect(soloOk.success).toBe(true);
+    if (soloOk.success) {
+      expect(soloOk.data.title).toBe("Nongkrong");
+      expect(soloOk.data.participants[0]?.paymentMethod).toBeNull();
+      expect(soloOk.data.participants[0]?.paymentAccount).toBeNull();
+    }
+
     const ok = createRoomSchema.safeParse({
       title: "  Bukber Kantor  ",
       participants: [
@@ -55,8 +66,8 @@ describe("Zod domain validators", () => {
     }
 
     const tooFew = createRoomSchema.safeParse({
-      title: "Solo",
-      participants: [{ name: "Ani" }],
+      title: "Kosong",
+      participants: [],
     });
     expect(tooFew.success).toBe(false);
   });

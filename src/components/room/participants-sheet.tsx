@@ -192,6 +192,12 @@ export function ParticipantsSheet({
       ) : null}
 
       <div className="space-y-2.5">
+        {participants.length === 1 ? (
+          <div className="rounded-xl border border-dashed border-[#E7E0D5] bg-[#FAF7F2] px-4 py-3 text-xs leading-relaxed text-[#5F5A52]">
+            Baru kamu di room ini. Bagikan link room biar teman bisa tulis namanya sendiri, atau
+            tambahkan manual lewat tombol Tambah
+          </div>
+        ) : null}
         {participants.map((participant) => {
           const paidCount = payerCounts.get(participant.id) ?? 0;
           const isConfirming = confirmDeleteId === participant.id;
@@ -249,7 +255,7 @@ export function ParticipantsSheet({
                       <Pencil className="h-4 w-4 text-[var(--ink-secondary)]" strokeWidth={1.5} />
                     </Button>
                   ) : null}
-                  {participants.length > 2 ? (
+                  {participants.length > 1 ? (
                     <Button
                       type="button"
                       variant="outline"

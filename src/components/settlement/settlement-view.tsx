@@ -206,15 +206,19 @@ export function SettlementView({
         <p className="mt-1.5 text-xs leading-relaxed text-[#1C1A17]">
           {allTransfersPaid ? (
             "Beres semua. Nggak ada yang nyangkut. Sampai nongkrong berikutnya."
+          ) : bills.length === 0 ? (
+            "Belum ada struk yang masuk. Tambahkan struk pertama untuk mulai hitung patungan"
+          ) : unclaimedCount > 0 && settlementResult.transfers.length === 0 ? (
+            "Bagikan link room supaya teman bisa gabung dan tap pesanannya"
           ) : settlementResult.transfers.length === 0 ? (
-            "Semua sudah impas, nggak perlu transfer lagi."
+            "Semua sudah impas, nggak perlu transfer lagi"
           ) : (
             <>
               Cuma{" "}
               <strong className="font-semibold">
                 {settlementResult.transfers.length} transfer
               </strong>{" "}
-              biar semua beres, sudah termasuk pajak &amp; service.
+              biar semua beres, sudah termasuk pajak &amp; service
             </>
           )}
         </p>
@@ -280,7 +284,13 @@ export function SettlementView({
 
         {settlementResult.transfers.length === 0 ? (
           <div className="rounded-2xl border border-[#E7E0D5] bg-white p-5 text-center text-xs text-[#8C857A]">
-            Belum ada kewajiban transfer saat ini.
+            {bills.length === 0
+              ? "Tambahkan struk dulu untuk melihat siapa bayar siapa"
+              : participants.length <= 1 && unclaimedCount > 0
+                ? "Baru 1 orang di room ini. Bagikan link room supaya teman bisa gabung dan pilih menunya"
+                : unclaimedCount > 0
+                  ? "Belum ada transfer karena masih ada menu yang belum dipilih"
+                  : "Belum ada kewajiban transfer saat ini"}
           </div>
         ) : (
           <div className="space-y-2.5">

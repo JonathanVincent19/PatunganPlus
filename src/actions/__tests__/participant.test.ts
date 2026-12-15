@@ -20,7 +20,7 @@ vi.mock("@/lib/supabase/room-queries", () => ({
   assertParticipantInRoom: mocks.assertParticipantInRoom,
 }));
 
-import { upsertParticipantAction } from "../participant";
+import { deleteParticipantAction, upsertParticipantAction } from "../participant";
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -41,12 +41,45 @@ describe("upsertParticipantAction", () => {
       .mockReturnValueOnce(queryResult({ count: 49, error: null }))
       .mockReturnValueOnce(queryResult({ data: { id: "new-id" }, error: null }));
     const result = await upsertParticipantAction({ roomSlug: ROOM.slug, name: "Baru" });
-    expect(result).toEqual({ ok: true, data: { participantId: "new-id" } });
+    expect(result).toEqual({
+      ok: true,
+      data: { participantId: "new-id", avatarColor: "amber" },
+    });
   });
 
   it("gagal aman jika penghitungan peserta error", async () => {
     mocks.from.mockReturnValue(queryResult({ count: null, error: { message: "boom" } }));
     const result = await upsertParticipantAction({ roomSlug: ROOM.slug, name: "Baru" });
     expect(result).toMatchObject({ ok: false, code: "DB_ERROR" });
+  });
+});
+
+describe("deleteParticipantAction", () => {
+  it("menolak menghapus peserta terakhir agar room tetap memiliki minimal 1 peserta", async () => {
+    mocks.assertParticipantInRoom.mockResolvedValue(true);
+    mocks.from
+      .mockReturnValueOnce(queryResult({ count: 0, error: null }))
+      .mockReturnValueOnce(queryResult({ count: 1, error: null }));
+    const result = await deleteParticipantAction({
+      roomSlug: ROOM.slug,
+      participantId: "11111111-1111-4111-8111-111111111111",
+    });
+    expect(result).toMatchObject({ ok: false, code: "MIN_PARTICIPANTS" });
+  });
+
+  it("mengizinkan menghapus peserta ke-2 jika bukan pembayar struk", async () => {
+    mocks.assertParticipantInRoom.mockResolvedValue(true);
+    mocks.from
+      .mockReturnValueOnce(queryResult({ count: 0, error: null }))
+      .mockReturnValueOnce(queryResult({ count: 2, error: null }))
+      .mockReturnValueOnce(queryResult({ error: null }));
+    const result = await deleteParticipantAction({
+      roomSlug: ROOM.slug,
+      participantId: "11111111-1111-4111-8111-111111111111",
+    });
+    expect(result).toEqual({
+      ok: true,
+      data: { participantId: "11111111-1111-4111-8111-111111111111" },
+    });
   });
 });

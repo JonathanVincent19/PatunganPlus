@@ -38,6 +38,7 @@ interface DraftBillItem {
 interface BillEditorFormProps {
   roomSlug: string;
   participants: ParticipantRecord[];
+  defaultPayerId?: string | null;
   initialBill?: BillRecord | null;
   ocrDraft?: OcrDraftBill | null;
   ocrValidation?: OcrValidationSummary | null;
@@ -95,6 +96,7 @@ function createEmptyItem(index: number): DraftBillItem {
 export function BillEditorForm({
   roomSlug,
   participants,
+  defaultPayerId = null,
   initialBill,
   ocrDraft,
   ocrValidation,
@@ -113,7 +115,10 @@ export function BillEditorForm({
     initialBill?.title ?? ocrDraft?.merchantName ?? "",
   );
   const [paidByParticipantId, setPaidByParticipantId] = React.useState(
-    initialBill?.paidByParticipantId ?? participants[0]?.id ?? "",
+    initialBill?.paidByParticipantId ??
+      (defaultPayerId && participants.some((p) => p.id === defaultPayerId)
+        ? defaultPayerId
+        : participants[0]?.id ?? ""),
   );
   const [items, setItems] = React.useState<DraftBillItem[]>(() => {
     if (initialBill && initialBill.items.length > 0) {

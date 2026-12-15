@@ -1,5 +1,6 @@
 "use server";
 
+import { randomUUID } from "node:crypto";
 import { revalidatePath } from "next/cache";
 import { headers } from "next/headers";
 import { formatZodError, type ActionResult } from "@/actions/types";
@@ -11,7 +12,7 @@ import { createRoomSchema, type CreateRoomInput } from "@/lib/validators/room";
 
 export async function createRoomAction(
   input: CreateRoomInput,
-): Promise<ActionResult<{ roomId: string; slug: string }>> {
+): Promise<ActionResult<{ roomId: string; slug: string; creatorParticipantId: string }>> {
   const parsed = createRoomSchema.safeParse(input);
   if (!parsed.success) {
     return {
@@ -77,12 +78,23 @@ export async function createRoomAction(
     }
 
     const participantRows = participants.map((participant, index) => ({
+      id: randomUUID(),
       room_id: createdRoom.id,
       name: participant.name,
       payment_method: participant.paymentMethod,
       payment_account: participant.paymentAccount,
       avatar_color: participant.avatarColor ?? AVATAR_COLORS[index % AVATAR_COLORS.length],
     }));
+
+    const creatorParticipantId = participantRows[0]?.id;
+    if (!creatorParticipantId) {
+      await supabase.from("rooms").delete().eq("id", createdRoom.id);
+      return {
+        ok: false,
+        code: "VALIDATION_ERROR",
+        error: "Minimal masukkan namamu untuk membuat Room.",
+      };
+    }
 
     const { error: participantsError } = await supabase
       .from("participants")
@@ -104,6 +116,7 @@ export async function createRoomAction(
       data: {
         roomId: createdRoom.id,
         slug: createdRoom.slug,
+        creatorParticipantId,
       },
     };
   } catch {

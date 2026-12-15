@@ -7,6 +7,8 @@ import { createRoomAction } from "@/actions/room";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { saveRoomIdentity } from "@/lib/utils/room-identity";
+import { MAX_PARTICIPANTS_PER_ROOM } from "@/lib/validators/limits";
 
 interface DraftParticipant {
   localId: string;
@@ -33,16 +35,15 @@ interface CreateRoomFormProps {
 export function CreateRoomForm({ inSheet = false }: CreateRoomFormProps) {
   const router = useRouter();
   const [title, setTitle] = React.useState("");
-  const [participants, setParticipants] = React.useState<DraftParticipant[]>(() => [
-    createDraftParticipant(1),
-    createDraftParticipant(2),
-  ]);
+  const [creator, setCreator] = React.useState<DraftParticipant>(() => createDraftParticipant(1));
+  const [extraFriends, setExtraFriends] = React.useState<DraftParticipant[]>([]);
+  const friendSeedRef = React.useRef(2);
   const [isPending, setIsPending] = React.useState(false);
   const [errorMessage, setErrorMessage] = React.useState<string | null>(null);
 
   const duplicateParticipantNames = React.useMemo(() => {
     const counts = new Map<string, { label: string; count: number }>();
-    for (const participant of participants) {
+    for (const participant of [creator, ...extraFriends]) {
       const trimmed = participant.name.trim();
       if (!trimmed) continue;
       const key = trimmed.toLowerCase();
@@ -56,22 +57,28 @@ export function CreateRoomForm({ inSheet = false }: CreateRoomFormProps) {
     return Array.from(counts.values())
       .filter((entry) => entry.count >= 2)
       .map((entry) => entry.label);
-  }, [participants]);
+  }, [creator, extraFriends]);
 
-  const handleAddParticipant = () => {
-    setParticipants((prev) => [...prev, createDraftParticipant(prev.length + 1)]);
+  const handleUpdateCreator = (patch: Partial<Omit<DraftParticipant, "localId">>) => {
+    setCreator((prev) => ({ ...prev, ...patch }));
   };
 
-  const handleRemoveParticipant = (localId: string) => {
-    if (participants.length <= 2) return;
-    setParticipants((prev) => prev.filter((p) => p.localId !== localId));
+  const handleAddFriend = () => {
+    if (1 + extraFriends.length >= MAX_PARTICIPANTS_PER_ROOM) return;
+    const seed = friendSeedRef.current;
+    friendSeedRef.current += 1;
+    setExtraFriends((prev) => [...prev, createDraftParticipant(seed)]);
   };
 
-  const handleUpdateParticipant = (
+  const handleRemoveFriend = (localId: string) => {
+    setExtraFriends((prev) => prev.filter((p) => p.localId !== localId));
+  };
+
+  const handleUpdateFriend = (
     localId: string,
     patch: Partial<Omit<DraftParticipant, "localId">>,
   ) => {
-    setParticipants((prev) =>
+    setExtraFriends((prev) =>
       prev.map((p) => (p.localId === localId ? { ...p, ...patch } : p)),
     );
   };
@@ -81,29 +88,31 @@ export function CreateRoomForm({ inSheet = false }: CreateRoomFormProps) {
     setErrorMessage(null);
 
     const cleanedTitle = title.trim();
-    const filledParticipants = participants
-      .map((p) => ({
+    const cleanedCreatorName = creator.name.trim();
+
+    if (!cleanedTitle) {
+      setErrorMessage("Masukkan judul room terlebih dahulu (mis. Bukber Tim Produk)");
+      return;
+    }
+
+    if (!cleanedCreatorName) {
+      setErrorMessage("Masukkan namamu terlebih dahulu");
+      return;
+    }
+
+    const participantsPayload = [creator, ...extraFriends.filter((f) => f.name.trim().length > 0)].map(
+      (p) => ({
         name: p.name.trim(),
         paymentMethod: p.paymentMethod.trim() || undefined,
         paymentAccount: p.paymentAccount.trim() || undefined,
-      }))
-      .filter((p) => p.name.length > 0);
-
-    if (!cleanedTitle) {
-      setErrorMessage("Masukkan judul room terlebih dahulu (mis. Bukber Tim Produk).");
-      return;
-    }
-
-    if (filledParticipants.length < 2) {
-      setErrorMessage("Masukkan minimal 2 nama peserta untuk mulai patungan.");
-      return;
-    }
+      }),
+    );
 
     setIsPending(true);
     try {
       const result = await createRoomAction({
         title: cleanedTitle,
-        participants: filledParticipants,
+        participants: participantsPayload,
       });
 
       if (!result.ok) {
@@ -112,12 +121,15 @@ export function CreateRoomForm({ inSheet = false }: CreateRoomFormProps) {
         return;
       }
 
+      saveRoomIdentity(result.data.slug, result.data.creatorParticipantId);
       router.push(`/room/${result.data.slug}`);
     } catch {
       setErrorMessage("Gagal terhubung ke server. Periksa koneksi internetmu lalu coba lagi.");
       setIsPending(false);
     }
   };
+
+  const totalCount = 1 + extraFriends.length;
 
   return (
     <form onSubmit={handleSubmit} className="space-y-5">
@@ -134,117 +146,164 @@ export function CreateRoomForm({ inSheet = false }: CreateRoomFormProps) {
         />
       </div>
 
-      <div className="space-y-3">
-        <div className="flex items-center justify-between gap-2">
-          <div>
-            <Label>Daftar peserta ({participants.length})</Label>
-            <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
-              Minimal 2 orang. Rekening/e-wallet opsional.
-            </p>
-          </div>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={handleAddParticipant}
-            disabled={isPending || participants.length >= 50}
-          >
-            <Plus className="h-4 w-4" strokeWidth={1.5} />
-            Tambah
-          </Button>
-        </div>
-
-        <div className="space-y-2.5">
-          {participants.map((participant, index) => (
-            <div
-              key={participant.localId}
-              className="rounded-xl border border-[var(--border)] bg-[var(--surface-inset)] p-3"
+      <div className="space-y-2">
+        <Label htmlFor="creator-name">Namamu</Label>
+        <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-inset)] p-3">
+          <div className="flex items-center gap-2">
+            <Input
+              id="creator-name"
+              placeholder="Contoh: Jojo"
+              autoComplete="name"
+              value={creator.name}
+              onChange={(e) => handleUpdateCreator({ name: e.target.value })}
+              maxLength={40}
+              required
+              disabled={isPending}
+            />
+            <Button
+              type="button"
+              variant="outline"
+              size="icon"
+              aria-label="Atur rekening pembayaran"
+              aria-expanded={creator.showPayment}
+              onClick={() => handleUpdateCreator({ showPayment: !creator.showPayment })}
+              disabled={isPending}
+              title="Info rekening / e-wallet"
             >
-              <div className="flex items-center gap-2">
-                <Input
-                  aria-label={`Nama peserta ${index + 1}`}
-                  placeholder={`Peserta ${index + 1}`}
-                  value={participant.name}
-                  onChange={(e) =>
-                    handleUpdateParticipant(participant.localId, { name: e.target.value })
-                  }
-                  maxLength={40}
-                  required={index < 2}
-                  disabled={isPending}
-                />
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="icon"
-                  aria-label="Atur rekening pembayaran"
-                  onClick={() =>
-                    handleUpdateParticipant(participant.localId, {
-                      showPayment: !participant.showPayment,
-                    })
-                  }
-                  disabled={isPending}
-                  title="Info rekening / e-wallet"
-                >
-                  {participant.showPayment ? (
-                    <ChevronUp className="h-4 w-4" strokeWidth={1.5} />
-                  ) : (
-                    <Wallet className="h-4 w-4 text-[var(--ink-secondary)]" strokeWidth={1.5} />
-                  )}
-                </Button>
-                {participants.length > 2 ? (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="icon"
-                    aria-label={`Hapus peserta ${index + 1}`}
-                    onClick={() => handleRemoveParticipant(participant.localId)}
-                    disabled={isPending}
-                  >
-                    <Trash2 className="h-4 w-4 text-[var(--owe)]" strokeWidth={1.5} />
-                  </Button>
-                ) : null}
-              </div>
+              {creator.showPayment ? (
+                <ChevronUp className="h-4 w-4" strokeWidth={1.5} />
+              ) : (
+                <Wallet className="h-4 w-4 text-[var(--ink-secondary)]" strokeWidth={1.5} />
+              )}
+            </Button>
+          </div>
 
-              {participant.showPayment ? (
-                <div className="mt-2.5 grid grid-cols-1 gap-2 border-t border-[var(--border)] pt-2.5 sm:grid-cols-2">
-                  <Input
-                    aria-label={`Bank atau e-wallet peserta ${index + 1}`}
-                    placeholder="Bank / E-Wallet (BCA, GoPay)"
-                    value={participant.paymentMethod}
-                    onChange={(e) =>
-                      handleUpdateParticipant(participant.localId, {
-                        paymentMethod: e.target.value,
-                      })
-                    }
-                    maxLength={30}
-                    disabled={isPending}
-                  />
-                  <Input
-                    aria-label={`Nomor rekening peserta ${index + 1}`}
-                    placeholder="No. Rekening / HP"
-                    value={participant.paymentAccount}
-                    onChange={(e) =>
-                      handleUpdateParticipant(participant.localId, {
-                        paymentAccount: e.target.value,
-                      })
-                    }
-                    maxLength={60}
-                    disabled={isPending}
-                  />
-                </div>
-              ) : null}
+          {creator.showPayment ? (
+            <div className="mt-2.5 grid grid-cols-1 gap-2 border-t border-[var(--border)] pt-2.5 sm:grid-cols-2">
+              <Input
+                aria-label="Bank atau e-wallet kamu"
+                placeholder="Bank / E-Wallet (BCA, GoPay)"
+                value={creator.paymentMethod}
+                onChange={(e) => handleUpdateCreator({ paymentMethod: e.target.value })}
+                maxLength={30}
+                disabled={isPending}
+              />
+              <Input
+                aria-label="Nomor rekening kamu"
+                placeholder="No. Rekening / HP"
+                value={creator.paymentAccount}
+                onChange={(e) => handleUpdateCreator({ paymentAccount: e.target.value })}
+                maxLength={60}
+                disabled={isPending}
+              />
             </div>
-          ))}
+          ) : null}
         </div>
+        <p className="text-xs leading-relaxed text-[var(--ink-muted)]">
+          Teman lain tinggal tulis namanya sendiri saat buka link room
+        </p>
+      </div>
+
+      <div className="receipt-divider" />
+
+      <div className="space-y-3">
+        {extraFriends.length > 0 ? (
+          <>
+            <Label>Teman yang ditambahkan ({extraFriends.length})</Label>
+            <div className="space-y-2.5">
+              {extraFriends.map((friend, index) => (
+                <div
+                  key={friend.localId}
+                  className="rounded-xl border border-[var(--border)] bg-[var(--surface-inset)] p-3"
+                >
+                  <div className="flex items-center gap-2">
+                    <Input
+                      aria-label={`Nama teman ${index + 1}`}
+                      placeholder={`Nama teman ${index + 1}`}
+                      value={friend.name}
+                      onChange={(e) =>
+                        handleUpdateFriend(friend.localId, { name: e.target.value })
+                      }
+                      maxLength={40}
+                      disabled={isPending}
+                    />
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="icon"
+                      aria-label={`Atur rekening teman ${index + 1}`}
+                      aria-expanded={friend.showPayment}
+                      onClick={() =>
+                        handleUpdateFriend(friend.localId, {
+                          showPayment: !friend.showPayment,
+                        })
+                      }
+                      disabled={isPending}
+                      title="Info rekening / e-wallet"
+                    >
+                      {friend.showPayment ? (
+                        <ChevronUp className="h-4 w-4" strokeWidth={1.5} />
+                      ) : (
+                        <Wallet
+                          className="h-4 w-4 text-[var(--ink-secondary)]"
+                          strokeWidth={1.5}
+                        />
+                      )}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="icon"
+                      aria-label={`Hapus teman ${index + 1}`}
+                      onClick={() => handleRemoveFriend(friend.localId)}
+                      disabled={isPending}
+                    >
+                      <Trash2 className="h-4 w-4 text-[var(--owe)]" strokeWidth={1.5} />
+                    </Button>
+                  </div>
+
+                  {friend.showPayment ? (
+                    <div className="mt-2.5 grid grid-cols-1 gap-2 border-t border-[var(--border)] pt-2.5 sm:grid-cols-2">
+                      <Input
+                        aria-label={`Bank atau e-wallet teman ${index + 1}`}
+                        placeholder="Bank / E-Wallet (BCA, GoPay)"
+                        value={friend.paymentMethod}
+                        onChange={(e) =>
+                          handleUpdateFriend(friend.localId, {
+                            paymentMethod: e.target.value,
+                          })
+                        }
+                        maxLength={30}
+                        disabled={isPending}
+                      />
+                      <Input
+                        aria-label={`Nomor rekening teman ${index + 1}`}
+                        placeholder="No. Rekening / HP"
+                        value={friend.paymentAccount}
+                        onChange={(e) =>
+                          handleUpdateFriend(friend.localId, {
+                            paymentAccount: e.target.value,
+                          })
+                        }
+                        maxLength={60}
+                        disabled={isPending}
+                      />
+                    </div>
+                  ) : null}
+                </div>
+              ))}
+            </div>
+          </>
+        ) : null}
 
         <button
           type="button"
-          onClick={handleAddParticipant}
-          disabled={isPending || participants.length >= 50}
-          className="flex min-h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-[10px] border border-dashed border-[var(--border-strong)] text-xs font-medium text-[var(--ink-secondary)] transition-[border-color,color,background-color] duration-150 ease-out hover:border-[var(--primary)] hover:bg-[var(--accent)] hover:text-[var(--primary)] disabled:cursor-not-allowed disabled:opacity-50"
+          onClick={handleAddFriend}
+          disabled={isPending || totalCount >= MAX_PARTICIPANTS_PER_ROOM}
+          className="flex min-h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-[10px] border border-dashed border-[var(--border-strong)] px-3 text-xs font-medium text-[var(--ink-secondary)] transition-[border-color,color,background-color] duration-150 ease-out hover:border-[var(--primary)] hover:bg-[var(--accent)] hover:text-[var(--primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)] disabled:cursor-not-allowed disabled:opacity-50"
         >
           <Plus className="h-4 w-4" strokeWidth={1.5} />
-          Tambah peserta lainnya
+          {extraFriends.length === 0 ? "Tambah nama teman sekarang (opsional)" : "Tambah teman lain"}
         </button>
 
         {duplicateParticipantNames.length > 0 ? (

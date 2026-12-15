@@ -232,7 +232,7 @@ export function LandingHero() {
         open={createSheetOpen}
         onClose={() => setCreateSheetOpen(false)}
         title="Bikin room patungan"
-        description="Isi nama acara dan peserta (tanpa login). Link room langsung siap dibagikan"
+        description="Isi nama acara dan namamu. Teman lain bisa langsung gabung lewat link"
       >
         <CreateRoomForm inSheet />
       </BottomSheet>

@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { deleteBillAction, getReceiptSignedUrlAction } from "@/actions/bill";
 import { setItemClaimAction } from "@/actions/claim";
+import { upsertParticipantAction } from "@/actions/participant";
 import { toggleSettlementPaidAction } from "@/actions/settlement";
 import { BillEditorForm } from "@/components/bill/bill-editor-form";
 import { ClaimableItemCard } from "@/components/bill/claimable-item-card";
@@ -28,7 +29,7 @@ import { UnclaimedWarningBanner } from "@/components/bill/unclaimed-warning-bann
 import { AvatarBadge } from "@/components/room/avatar-badge";
 import { AvatarStack } from "@/components/room/avatar-stack";
 import { CreateRoomForm } from "@/components/room/create-room-form";
-import { IdentityBar } from "@/components/room/identity-bar";
+import { IdentityBar, type QuickJoinPayload } from "@/components/room/identity-bar";
 import { ParticipantsSheet } from "@/components/room/participants-sheet";
 import { SettlementView } from "@/components/settlement/settlement-view";
 import { Button } from "@/components/ui/button";
@@ -42,16 +43,19 @@ import {
   type EngineBill,
   type SimplifiedTransfer,
 } from "@/lib/engine";
-import type { BillRecord, ParticipantRecord, RoomSnapshot } from "@/lib/supabase/types";
+import {
+  AVATAR_COLORS,
+  type AvatarColor,
+  type BillRecord,
+  type ParticipantRecord,
+  type RoomSnapshot,
+} from "@/lib/supabase/types";
 import { cn } from "@/lib/utils";
 import { applyOptimisticClaim } from "@/lib/utils/optimistic-claims";
 import { applyOptimisticSettlementToggle } from "@/lib/utils/optimistic-settlements";
+import { loadRoomIdentity, saveRoomIdentity } from "@/lib/utils/room-identity";
 
 type RoomTab = "bills" | "participants" | "summary";
-
-function getIdentityStorageKey(roomSlug: string): string {
-  return `patungan_identity:${roomSlug}`;
-}
 
 function toEngineBills(bills: BillRecord[]): EngineBill[] {
   return bills.map((bill) => ({
@@ -96,6 +100,7 @@ export function RoomShell({
   const [identityPickerOpen, setIdentityPickerOpen] = React.useState(false);
   const [pendingClaimItemId, setPendingClaimItemId] = React.useState<string | null>(null);
   const [highlightedItemId, setHighlightedItemId] = React.useState<string | null>(null);
+  const hasAutoPromptedSlugRef = React.useRef<string | null>(null);
 
   const [demoCreateSheetOpen, setDemoCreateSheetOpen] = React.useState(false);
   const [demoPromptReason, setDemoPromptReason] = React.useState<string | null>(null);
@@ -125,21 +130,20 @@ export function RoomShell({
     }, []),
   });
 
-  // Muat identitas aktif dari localStorage secara aman pasca hydration
+  // Muat identitas aktif dari storage secara aman pasca hydration
   React.useEffect(() => {
-    try {
-      const savedId = window.localStorage.getItem(
-        getIdentityStorageKey(roomSnapshot.room.slug),
+    const savedId = loadRoomIdentity(roomSnapshot.room.slug);
+    if (savedId && roomSnapshot.participants.some((p) => p.id === savedId)) {
+      setActiveParticipantId(savedId);
+      hasAutoPromptedSlugRef.current = roomSnapshot.room.slug;
+    } else if (!demoMode) {
+      setActiveParticipantId((prev) =>
+        prev && roomSnapshot.participants.some((p) => p.id === prev) ? prev : null,
       );
-      if (savedId && roomSnapshot.participants.some((p) => p.id === savedId)) {
-        setActiveParticipantId(savedId);
-      } else if (!demoMode) {
-        setActiveParticipantId((prev) =>
-          prev && roomSnapshot.participants.some((p) => p.id === prev) ? prev : null,
-        );
+      if (hasAutoPromptedSlugRef.current !== roomSnapshot.room.slug) {
+        hasAutoPromptedSlugRef.current = roomSnapshot.room.slug;
+        setIdentityPickerOpen(true);
       }
-    } catch {
-      // Abaikan bila localStorage tidak tersedia
     }
   }, [roomSnapshot.room.slug, roomSnapshot.participants, demoMode]);
 
@@ -242,14 +246,7 @@ export function RoomShell({
 
   const persistIdentity = (participantId: string) => {
     setActiveParticipantId(participantId);
-    try {
-      window.localStorage.setItem(
-        getIdentityStorageKey(roomSnapshot.room.slug),
-        participantId,
-      );
-    } catch {
-      // Abaikan bila localStorage diblokir
-    }
+    saveRoomIdentity(roomSnapshot.room.slug, participantId);
   };
 
   const executeClaimMutation = async (
@@ -331,6 +328,92 @@ export function RoomShell({
       const targetId = pendingClaimItemId;
       setPendingClaimItemId(null);
       void executeClaimMutation(targetId, participantId, 1);
+    }
+  };
+
+  const handleQuickJoinParticipant = async (
+    payload: QuickJoinPayload,
+  ): Promise<{ ok: true } | { ok: false; error: string }> => {
+    const trimmedName = payload.name.trim();
+    if (!trimmedName) {
+      return { ok: false, error: "Nama peserta wajib diisi." };
+    }
+
+    if (demoMode) {
+      const avatarColor: AvatarColor =
+        AVATAR_COLORS[roomSnapshot.participants.length % AVATAR_COLORS.length] ?? "emerald";
+      const newParticipant: ParticipantRecord = {
+        id: `demo-guest-${Date.now()}`,
+        roomId: roomSnapshot.room.id,
+        name: trimmedName,
+        paymentMethod: payload.paymentMethod,
+        paymentAccount: payload.paymentAccount,
+        avatarColor,
+        createdAt: new Date().toISOString(),
+      };
+      setRoomSnapshot((prev) => ({
+        ...prev,
+        participants: [...prev.participants, newParticipant],
+      }));
+      handleSelectIdentity(newParticipant.id);
+      showToast(`Masuk sebagai ${trimmedName} (mode contoh)`);
+      return { ok: true };
+    }
+
+    try {
+      const result = await upsertParticipantAction({
+        roomSlug: roomSnapshot.room.slug,
+        name: trimmedName,
+        paymentMethod: payload.paymentMethod,
+        paymentAccount: payload.paymentAccount,
+        senderClientId: getClientId(),
+      });
+
+      if (!result.ok) {
+        return { ok: false, error: result.error };
+      }
+
+      const fallbackColor: AvatarColor =
+        AVATAR_COLORS[roomSnapshot.participants.length % AVATAR_COLORS.length] ?? "emerald";
+      const avatarColor = (result.data.avatarColor as AvatarColor | undefined) ?? fallbackColor;
+
+      const newParticipant: ParticipantRecord = {
+        id: result.data.participantId,
+        roomId: roomSnapshot.room.id,
+        name: trimmedName,
+        paymentMethod: payload.paymentMethod,
+        paymentAccount: payload.paymentAccount,
+        avatarColor,
+        createdAt: new Date().toISOString(),
+      };
+
+      setRoomSnapshot((prev) => {
+        if (prev.participants.some((p) => p.id === newParticipant.id)) {
+          return prev;
+        }
+        return {
+          ...prev,
+          participants: [...prev.participants, newParticipant],
+        };
+      });
+
+      const pendingTargetId = pendingClaimItemId;
+      setPendingClaimItemId(null);
+      setIdentityPickerOpen(false);
+      persistIdentity(newParticipant.id);
+
+      if (pendingTargetId) {
+        void executeClaimMutation(pendingTargetId, newParticipant.id, 1);
+      }
+
+      showToast(`Masuk sebagai ${trimmedName}`);
+      void syncNow();
+      return { ok: true };
+    } catch {
+      return {
+        ok: false,
+        error: "Gagal menyimpan namamu. Periksa koneksi internet lalu coba lagi.",
+      };
     }
   };
 
@@ -801,12 +884,14 @@ export function RoomShell({
           activeParticipant={activeParticipant}
           realtimeStatus={realtimeStatus}
           pickerOpen={identityPickerOpen}
+          hasPendingClaim={Boolean(pendingClaimItemId)}
           onOpenPicker={() => setIdentityPickerOpen(true)}
           onClosePicker={() => {
             setIdentityPickerOpen(false);
             setPendingClaimItemId(null);
           }}
           onSelectParticipant={handleSelectIdentity}
+          onQuickJoin={handleQuickJoinParticipant}
           onManageParticipants={() => {
             setIdentityPickerOpen(false);
             setPendingClaimItemId(null);
@@ -1234,10 +1319,10 @@ export function RoomShell({
                 className="min-h-12 min-w-0 flex-1 cursor-pointer rounded-xl px-2 py-1 text-left transition-[background-color] duration-150 ease-out hover:bg-[#F2EEE6] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
               >
                 <span className="block truncate text-[11px] text-[#8C857A]">
-                  Belum pilih nama
+                  Belum masuk
                 </span>
                 <span className="block truncate text-xs font-semibold text-[#B45309]">
-                  Tap untuk pilih namamu
+                  Tap untuk tulis atau pilih namamu
                 </span>
               </button>
             )}
@@ -1290,6 +1375,7 @@ export function RoomShell({
             key={editingBill?.id ?? (ocrDraftState ? "ocr-draft" : "manual-new")}
             roomSlug={roomSnapshot.room.slug}
             participants={roomSnapshot.participants}
+            defaultPayerId={activeParticipant?.id ?? null}
             initialBill={editingBill}
             ocrDraft={ocrDraftState?.draft ?? null}
             ocrValidation={ocrDraftState?.validation ?? null}
@@ -1392,7 +1478,9 @@ export function RoomShell({
         open={demoCreateSheetOpen}
         onClose={() => setDemoCreateSheetOpen(false)}
         title="Bikin room patungan asli"
-        description={demoPromptReason ?? "Isi nama acara dan peserta, tanpa perlu login"}
+        description={
+          demoPromptReason ?? "Isi nama acara dan namamu. Teman lain bisa langsung gabung lewat link"
+        }
       >
         <CreateRoomForm inSheet />
       </BottomSheet>

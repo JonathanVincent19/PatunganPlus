@@ -31,7 +31,7 @@ export const createRoomSchema = z.object({
     .max(80, "Judul Room maksimal 80 karakter."),
   participants: z
     .array(initialParticipantInputSchema)
-    .min(2, "Minimal masukkan 2 peserta untuk membuat Room.")
+    .min(1, "Minimal masukkan namamu untuk membuat Room.")
     .max(MAX_PARTICIPANTS_PER_ROOM, `Maksimal ${MAX_PARTICIPANTS_PER_ROOM} peserta per Room.`),
 });
 
