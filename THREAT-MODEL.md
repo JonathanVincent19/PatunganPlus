@@ -2,7 +2,7 @@
 <!-- threat-model-format: 1 -->
 
 ## System
-Patungan+ is a mobile-first collaborative split-bill and multi-bill expense mediator web application built on Next.js 15 App Router, deployed on Vercel (assumed), backed by Supabase PostgreSQL, Supabase Private Storage (`receipts`), Supabase Realtime Broadcast, and Google Gemini API (`@google/genai`) for Indonesian receipt OCR. Access operates in Guest Mode via high-entropy room URL slugs (`/room/[slug]`) without user accounts or sessions. Tests (`src/**/__tests__/**`), demo fixtures (`src/lib/demo/**`), agent skills (`.agents/**`), and design documentation (`docs/**`, `design-system/**`) do not carry production user secrets.
+Patungan+ is a mobile-first collaborative split-bill and multi-bill expense mediator web application built on Next.js 15 App Router, deployed on Vercel (confirmed by the owner), backed by Supabase PostgreSQL, Supabase Private Storage (`receipts`), Supabase Realtime Broadcast, and Google Gemini API (`@google/genai`) for Indonesian receipt OCR. Access operates in Guest Mode via high-entropy room URL slugs (`/room/[slug]`) without user accounts or sessions. Tests (`src/**/__tests__/**`), demo fixtures (`src/lib/demo/**`), agent skills (`.agents/**`), and design documentation (`docs/**`, `design-system/**`) do not carry production user secrets.
 
 ## Principals
 - P1 Anonymous internet visitor: anyone reaching the public deployment over HTTPS without knowing a valid room slug. Controls: HTTP headers, request URLs, query parameters, `createRoomAction` payloads, and guesses against `/room/[slug]` or `/api/**`. Trusted for: creating a new Room within rate limits and viewing `/` and `/demo`.
@@ -29,7 +29,7 @@ Patungan+ is a mobile-first collaborative split-bill and multi-bill expense medi
 - N1 Same-room tampering by a valid link holder (`P2` choosing another participant's identity in `localStorage` inside the same Room, or editing bills/items in a Room whose link they hold).
   Reason: accepted risk of login-less Guest Mode MVP; account authentication is explicitly deferred to Phase 2. Source: `docs/PRD.md` Section 7 & `GEMINI.md` Section 5.
 - N2 In-memory rate limiter reset across cold starts or independent serverless instances on Vercel (without Redis/Upstash).
-  Reason: accepted trade-off for MVP without external Redis dependency (assumed); report only if a single-instance bypass or missing limiter exists on an endpoint. Source: `docs/PRD.md` MVP scope (assumed).
+  Reason: accepted trade-off for MVP without external Redis dependency (assumed); report only if a single-instance bypass or missing limiter exists on an endpoint. Source: `docs/PRD.md` MVP scope (assumed). The Vercel deployment itself is confirmed (see Deployment facts); the acceptance of this trade-off remains an assumption until the owner states otherwise.
 - N3 Hardening-only cosmetic or theoretical findings with no reachable boundary violation (e.g., missing CSP report-uri on static assets, timing differences on non-secret fields).
   Reason: out of priority without concrete affected principal or resource. Source: audit policy.
 
@@ -37,6 +37,20 @@ Patungan+ is a mobile-first collaborative split-bill and multi-bill expense medi
 - V1 Every finding must trace concrete source paths from a principal's controlled input to the affected sink/resource and show which invariant or boundary check is missing or bypassable.
 - V2 Do not assume external Vercel/Supabase dashboard settings not present in source; mark unresolved deployment-only controls as open conditions for owners.
 - V3 Pure financial engine invariants can be verified locally with `npm run test` (`vitest run`).
+## Deployment facts
+Confirmed by the owner: the app is deployed on Vercel. The platform behaviours below come from Vercel documentation, not from source code.
+- D1 Client IP. Vercel overwrites `X-Forwarded-For` and does not forward external IPs, so a client cannot spoof it. `x-vercel-forwarded-for` and `x-real-ip` carry the same value. `extractClientIp` reads `x-vercel-forwarded-for` first. Source: https://vercel.com/docs/headers/request-headers.
+  - Not applicable on Vercel: IP spoofing through `X-Forwarded-For` (earlier audit finding on `src/lib/security/rate-limit.ts`).
+  - Open condition: if another proxy or CDN (for example Cloudflare) is placed in front of Vercel, every client appears with the proxy's IP and per-IP limits stop working. Re-evaluate before adding one.
+- D2 Request body size. Vercel Functions reject bodies above 4.5 MB by default with 413 `FUNCTION_PAYLOAD_TOO_LARGE`, before the route handler runs. Source: https://vercel.com/docs/functions/limitations.
+  - Not applicable on Vercel: unbounded `request.formData()` buffering in `src/app/api/ocr/route.ts` and `src/app/api/rooms/[slug]/receipts/route.ts`.
+  - Open condition: the optional 20 MiB body limit (`VERCEL_SUPPORT_LARGE_REQUEST_BODY=1`) removes this protection. The routes still reject a declared `Content-Length` above 4.5 MB (`isDeclaredBodyTooLarge`), but chunked requests without that header are not covered.
+- D3 Rate limiter scope. The in-memory limiter is per serverless instance (see N2). It reduces abuse but is not a global quota.
+- D4 Owner actions that source code cannot prove:
+  - `supabase/migrations/0003_hard_limits.sql` applied to the production database. Until then the database-level limits do not exist.
+  - Node.js version in Vercel project settings is 22.12 or newer (`package.json` `engines`).
+  - Spend cap or quota set on `GEMINI_API_KEY`.
+  - Not verified: whether `@supabase/storage-js` normalises percent-encoded `..` segments. The strict path check (`isReceiptPathForRoom` and `chk_bills_receipt_path_format`) prevents such paths from being stored, so the answer no longer affects exposure.
 
 ## Surfaces
 
@@ -57,7 +71,7 @@ Patungan+ is a mobile-first collaborative split-bill and multi-bill expense medi
 - reached by: P1, P2, P3
 - input: `multipart/form-data` (`roomSlug`, `image` binary file), HTTP IP headers (`x-vercel-forwarded-for`, `x-forwarded-for`, `x-real-ip`), Gemini JSON response
 - invariants:
-  - I6 Both endpoints verify IP rate limit, valid `roomSlug` existence in DB, and per-room rate limit before calling Gemini or uploading to Storage. Enforced: `src/app/api/ocr/route.ts` `POST`, `src/app/api/rooms/[slug]/receipts/route.ts` `POST`.
+  - I6 Both endpoints reject a declared `Content-Length` above 4.5 MB, verify IP rate limit, valid `roomSlug` existence in DB, and per-room rate limit before calling Gemini or uploading to Storage. The upload endpoint also enforces a quota of 100 receipt photos per room and removes unreferenced photos older than 1 hour. Enforced: `src/app/api/ocr/route.ts` `POST`, `src/app/api/rooms/[slug]/receipts/route.ts` `POST`.
   - I7 Uploaded images must be `<= 4 MB` and match binary magic bytes for JPEG, PNG, WebP, or HEIC/HEIF; server-detected MIME type is authoritative. Enforced: `src/lib/validators/ocr.ts` `validateReceiptUploadFile`, `validateReceiptImageBytes`.
   - I8 Storage upload paths use `${room.id}/${randomUUID()}.${ext}` and never incorporate client `file.name`. Enforced: `src/app/api/rooms/[slug]/receipts/route.ts` `POST`.
   - I9 Gemini output is parsed with `geminiReceiptRawSchema.safeParse`, reconciled by `reconcileOcrResult`, and never auto-saved to DB. Enforced: `src/lib/ocr/gemini-client.ts` `extractReceiptWithGemini`, `src/lib/ocr/reconcile.ts` `reconcileOcrResult`.
@@ -68,7 +82,7 @@ Patungan+ is a mobile-first collaborative split-bill and multi-bill expense medi
 - reached by: P1, P2
 - input: URL `slug` param, HTTP request headers
 - invariants:
-  - I10 `/room/[slug]` and `/api/rooms/[slug]/state` use `dynamic = "force-dynamic"` and `Cache-Control: no-store` (for API) and never return Storage Signed URLs or raw `receipt_image_path`. Enforced: `src/app/api/rooms/[slug]/state/route.ts`, `src/lib/supabase/room-queries.ts` `getRoomSnapshotBySlug`.
+  - I10 `/room/[slug]` and `/api/rooms/[slug]/state` validate the slug format before querying the database, `/api/rooms/[slug]/state` is rate limited per IP, and both use `dynamic = "force-dynamic"` and `Cache-Control: no-store` (for API) and never return Storage Signed URLs or raw `receipt_image_path`. Enforced: `src/app/api/rooms/[slug]/state/route.ts`, `src/lib/supabase/room-queries.ts` `getRoomSnapshotBySlug`.
   - I11 Guest room pages emit `robots: { index: false, follow: false }`, `robots.ts` disallows `/room/` and `/api/`, and `next.config.ts` sets `Referrer-Policy: no-referrer`, `X-Robots-Tag`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`. Enforced: `src/app/room/[slug]/page.tsx`, `src/app/robots.ts`, `next.config.ts`.
 - sinks: SSR HTML serialization into client props, dynamic `ImageResponse` PNG rendering (`opengraph-image.tsx`), HTTP headers.
 
