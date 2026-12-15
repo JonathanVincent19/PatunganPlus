@@ -3,6 +3,10 @@ import type { NextConfig } from "next";
 const nextConfig: NextConfig = {
   ...(process.env.NEXT_DIST_DIR ? { distDir: process.env.NEXT_DIST_DIR } : {}),
   serverExternalPackages: ["@supabase/supabase-js", "@google/genai"],
+  // Font dan logo untuk gambar OpenGraph dibaca lewat fs saat runtime.
+  outputFileTracingIncludes: {
+    "/room/**": ["./src/assets/**/*"],
+  },
   experimental: {
     serverActions: {
       bodySizeLimit: "4mb",
