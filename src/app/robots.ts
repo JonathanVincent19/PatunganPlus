@@ -1,4 +1,5 @@
 import type { MetadataRoute } from "next";
+import { getSiteUrl } from "@/config/site";
 
 export default function robots(): MetadataRoute.Robots {
   return {
@@ -9,5 +10,6 @@ export default function robots(): MetadataRoute.Robots {
         disallow: ["/room/", "/api/"],
       },
     ],
+    sitemap: new URL("/sitemap.xml", getSiteUrl()).toString(),
   };
 }

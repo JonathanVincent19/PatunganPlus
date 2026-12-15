@@ -1,27 +1,18 @@
 import type { Metadata, Viewport } from "next";
 import type { ReactNode } from "react";
 import { BRAND_CONFIG } from "@/config/brand";
+import { getGoogleSiteVerification, getSiteUrl } from "@/config/site";
 import "./globals.css";
 
-function resolveMetadataBase(): URL {
-  const raw = process.env.NEXT_PUBLIC_APP_URL?.trim();
-  if (!raw) {
-    return new URL("http://localhost:3000");
-  }
-  try {
-    return new URL(raw);
-  } catch {
-    return new URL("http://localhost:3000");
-  }
-}
-
 export const metadata: Metadata = {
-  metadataBase: resolveMetadataBase(),
+  metadataBase: getSiteUrl(),
   title: {
-    default: `${BRAND_CONFIG.name} — ${BRAND_CONFIG.tagline}`,
+    default: BRAND_CONFIG.seoTitle,
     template: `%s | ${BRAND_CONFIG.name}`,
   },
-  description: BRAND_CONFIG.shortDescription,
+  description: BRAND_CONFIG.seoDescription,
+  applicationName: BRAND_CONFIG.name,
+  verification: { google: getGoogleSiteVerification() },
   openGraph: {
     type: "website",
     locale: "id_ID",
