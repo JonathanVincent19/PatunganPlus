@@ -47,7 +47,7 @@ Patungan+ is a mobile-first collaborative split-bill and multi-bill expense medi
 - invariants:
   - I1 Every Server Action validates input with Zod `safeParse` before touching DB. Enforced: `src/actions/*.ts` + `src/lib/validators/*.ts`.
   - I2 Every room-scoped action resolves `room` from `roomSlug` and verifies entity ownership (`assertParticipantInRoom`, `assertBillInRoom`, `assertBillItemInRoom`, `.eq("room_id", room.id)`). Enforced: `src/lib/supabase/room-queries.ts` & `src/actions/*.ts`.
-  - I3 `saveBillAction` verifies `receiptImagePath` matches exactly `<room.id>/<uuid>.<ext>` (`isReceiptPathForRoom`), enforces money and count limits from `src/lib/validators/limits.ts`, and persists atomically via `save_bill_atomic` RPC. Enforced: `src/actions/bill.ts` `saveBillAction`.
+  - I3 `saveBillAction` verifies `receiptImagePath` matches exactly `<room.id>/<uuid>.<ext>` (`isReceiptPathForRoom`), enforces money and count limits from `src/lib/validators/limits.ts`, and persists atomically via `save_bill_atomic` RPC. The same limits and the receipt path format are enforced again in `supabase/migrations/0003_hard_limits.sql`. Enforced: `src/actions/bill.ts` `saveBillAction`.
   - I4 `createRoomAction` enforces per-IP rate limiting before inserting rows. Enforced: `src/actions/room.ts` `createRoomAction` & `src/lib/security/rate-limit.ts` `consumeRateLimit`.
   - I5 `toggleSettlementPaidAction` enforces `actorParticipantId` belongs to the room and equals either `fromParticipantId` or `toParticipantId`. Enforced: `src/lib/validators/settlement.ts` & `src/actions/settlement.ts`.
 - sinks: Supabase `service_role` DB mutations, SQL RPC `save_bill_atomic`, Storage delete/signed-URL generation, Realtime broadcast.

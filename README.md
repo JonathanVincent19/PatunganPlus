@@ -64,7 +64,7 @@ flowchart LR
 - Semua nominal Rupiah adalah **integer aman**: `BIGINT` di PostgreSQL dan `number` safe integer di TypeScript. Tidak ada floating-point.
 - Pajak, service, diskon, pembulatan, dan split item berbobot dibagi dengan **Largest Remainder Method** berbasis `BigInt`. Urutan penentu seri bersifat deterministik (sisa terbesar, lalu bobot, lalu id).
 - Diskon dibatasi `subtotal + pajak + service`, jadi voucher 100% (grand total Rp 0) tetap aman.
-- Mesin ini diuji dengan Vitest. Cakupan kode saat ini 99,46% (`npm run test:coverage`).
+- Mesin ini diuji dengan Vitest. Cakupan kode mesin di atas 99% (`npm run test:coverage`).
 
 ### Keamanan Guest Mode
 
@@ -72,7 +72,7 @@ flowchart LR
 - **Semua mutasi lewat server.** Server Action dan Route Handler memvalidasi input dengan Zod, lalu memeriksa bahwa peserta, struk, dan item benar-benar milik room tersebut.
 - **Simpan struk atomik.** RPC `save_bill_atomic` menyimpan struk dan item dalam satu transaksi dan mempertahankan klaim peserta saat struk diedit.
 - **Foto struk privat.** Disimpan di bucket `receipts` dan dibuka lewat Signed URL 15 menit. Path foto harus berbentuk `<room.id>/<uuid>.<ext>`.
-- **Batas dan rate limit.** Nominal, jumlah struk, peserta, dan foto per room dibatasi. Server Action dan endpoint publik memakai rate limit per IP dan per room. Nilai batasnya ada di [`src/lib/validators/limits.ts`](src/lib/validators/limits.ts).
+- **Batas dan rate limit.** Nominal, jumlah struk, peserta, item, dan foto per room dibatasi di aplikasi ([`limits.ts`](src/lib/validators/limits.ts)) dan di database ([`0003_hard_limits.sql`](supabase/migrations/0003_hard_limits.sql)). Server Action dan endpoint publik memakai rate limit per IP dan per room.
 
 Model ancaman lengkap ada di [THREAT-MODEL.md](THREAT-MODEL.md).
 
@@ -90,7 +90,7 @@ Model ancaman lengkap ada di [THREAT-MODEL.md](THREAT-MODEL.md).
 
 ## Mulai Cepat
 
-Prasyarat: Node.js 20 atau lebih baru, sebuah proyek [Supabase](https://supabase.com), dan [API key Gemini](https://aistudio.google.com/apikey).
+Prasyarat: Node.js 22.12 atau lebih baru, sebuah proyek [Supabase](https://supabase.com), dan [API key Gemini](https://aistudio.google.com/apikey).
 
 ```bash
 git clone https://github.com/JonathanVincent19/Patungan-.git
@@ -101,7 +101,7 @@ cp .env.example .env.local   # lalu isi nilainya
 
 Siapkan database:
 
-1. Jalankan [`0001_initial_schema.sql`](supabase/migrations/0001_initial_schema.sql) dan [`0002_security_hardening.sql`](supabase/migrations/0002_security_hardening.sql) di Supabase SQL Editor, berurutan.
+1. Jalankan [`0001_initial_schema.sql`](supabase/migrations/0001_initial_schema.sql), [`0002_security_hardening.sql`](supabase/migrations/0002_security_hardening.sql), dan [`0003_hard_limits.sql`](supabase/migrations/0003_hard_limits.sql) di Supabase SQL Editor, berurutan.
 2. Pastikan bucket privat `receipts` ada (`public = false`, batas file 4 MB). Migrasi pertama sudah membuatnya.
 
 Jalankan:
@@ -132,7 +132,7 @@ Buka <http://localhost:3000>, atau <http://localhost:3000/demo> untuk mencoba ta
 | `npm run build` / `npm start` | Build dan jalankan produksi |
 | `npm run typecheck` | Pemeriksaan tipe TypeScript |
 | `npm run lint` | ESLint |
-| `npm test` | Seluruh test Vitest |
+| `npm test` | Seluruh test Vitest, termasuk uji migrasi database (PGlite) |
 | `npm run test:coverage` | Test dengan laporan cakupan |
 
 ## Struktur Proyek

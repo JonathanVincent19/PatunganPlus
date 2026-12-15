@@ -210,3 +210,30 @@ describe("reconcileOcrResult", () => {
     }
   });
 });
+
+describe("reconcileOcrResult: nominal di luar batas", () => {
+  it("menolak nominal item, pajak, atau total yang melebihi batas aplikasi", () => {
+    const hugeItem = reconcileOcrResult(
+      makeValidReceipt({
+        items: [
+          {
+            name: "Salah baca",
+            quantity: 1,
+            unitPrice: Number.MAX_SAFE_INTEGER,
+            totalPrice: Number.MAX_SAFE_INTEGER,
+          },
+        ],
+      }),
+    );
+    expect(hugeItem.ok).toBe(false);
+    if (!hugeItem.ok) expect(hugeItem.code).toBe("OCR_OUT_OF_RANGE");
+
+    expect(reconcileOcrResult(makeValidReceipt({ taxAmount: 100_000_001 })).ok).toBe(false);
+    expect(reconcileOcrResult(makeValidReceipt({ roundingAdjustment: 100_001 })).ok).toBe(false);
+    expect(reconcileOcrResult(makeValidReceipt({ grandTotal: 1_000_000_001 })).ok).toBe(false);
+  });
+
+  it("tetap menerima struk normal", () => {
+    expect(reconcileOcrResult(makeValidReceipt()).ok).toBe(true);
+  });
+});

@@ -1,9 +1,34 @@
 import { formatRupiah } from "@/lib/formatters/currency";
+import {
+  MAX_BILL_GRAND_TOTAL,
+  MAX_ROUNDING_ABS,
+  MAX_RUPIAH_FIELD,
+} from "@/lib/validators/limits";
 import type { GeminiReceiptRaw, OcrSuccessPayload } from "@/lib/validators/ocr";
 
 export type ReconcileOcrResult =
   | { ok: true; data: OcrSuccessPayload }
-  | { ok: false; code: "NOT_A_RECEIPT"; error: string };
+  | { ok: false; code: "NOT_A_RECEIPT" | "OCR_OUT_OF_RANGE"; error: string };
+
+/**
+ * True jika ada nominal hasil OCR di luar batas yang diterima aplikasi. Nominal sebesar itu
+ * hampir pasti salah baca (mis. titik ribuan terlewat), dan akan ditolak saat disimpan.
+ */
+function hasOutOfRangeAmount(raw: GeminiReceiptRaw): boolean {
+  const fields = [raw.taxAmount, raw.serviceCharge, raw.discountAmount];
+  for (const item of raw.items) {
+    fields.push(item.unitPrice, item.totalPrice);
+  }
+  if (fields.some((value) => value > MAX_RUPIAH_FIELD)) {
+    return true;
+  }
+  if (Math.abs(raw.roundingAdjustment) > MAX_ROUNDING_ABS) {
+    return true;
+  }
+  const itemsTotal = raw.items.reduce((acc, item) => acc + item.totalPrice, 0);
+  const reportedTotals = [raw.subtotal ?? 0, raw.grandTotal ?? 0, itemsTotal];
+  return reportedTotals.some((value) => value > MAX_BILL_GRAND_TOTAL);
+}
 
 /**
  * Memeriksa konsistensi aritmetika hasil OCR Gemini (subtotal vs jumlah item,
@@ -20,6 +45,14 @@ export function reconcileOcrResult(raw: GeminiReceiptRaw): ReconcileOcrResult {
     };
   }
 
+  if (hasOutOfRangeAmount(raw)) {
+    return {
+      ok: false,
+      code: "OCR_OUT_OF_RANGE",
+      error:
+        "Nominal hasil pindai terlalu besar dan kemungkinan salah baca. Foto ulang struk atau isi manual.",
+    };
+  }
   const computedItemsSubtotal = raw.items.reduce((acc, item) => acc + item.totalPrice, 0);
   const effectiveSubtotal = raw.subtotal ?? computedItemsSubtotal;
 
