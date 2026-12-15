@@ -4,6 +4,7 @@ import { calculateRoomBalances, type EngineBill } from "@/lib/engine";
 import { formatRupiah } from "@/lib/formatters/currency";
 import { getRoomSnapshotBySlug } from "@/lib/supabase/room-queries";
 import type { AvatarColor } from "@/lib/supabase/types";
+import { roomSlugSchema } from "@/lib/validators/common";
 
 export const runtime = "nodejs";
 export const alt = "Ringkasan Room";
@@ -35,7 +36,7 @@ export default async function RoomOpenGraphImage({
 
   let snapshot = null;
   try {
-    snapshot = await getRoomSnapshotBySlug(slug);
+    snapshot = roomSlugSchema.safeParse(slug).success ? await getRoomSnapshotBySlug(slug) : null;
   } catch {
     snapshot = null;
   }
@@ -256,7 +257,7 @@ export default async function RoomOpenGraphImage({
               color: "#1C1A17",
             }}
           >
-            {`${snapshot.bills.length} struk · ${snapshot.participants.length} orang · ${formatRupiah(totalSpend)}`}
+            {`${snapshot.bills.length} struk · ${snapshot.participants.length} orang · ${Number.isSafeInteger(totalSpend) ? formatRupiah(totalSpend) : "-"}`}
           </div>
 
           <div

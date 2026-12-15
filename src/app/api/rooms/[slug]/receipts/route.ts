@@ -1,9 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
 import { consumeRateLimit, extractClientIp } from "@/lib/security/rate-limit";
+import { isDeclaredBodyTooLarge } from "@/lib/security/request-size";
 import { getSupabaseAdmin } from "@/lib/supabase/admin";
+import { pruneOrphanReceiptsAndCount, RECEIPT_BUCKET } from "@/lib/supabase/receipt-storage";
 import { getRoomBySlug } from "@/lib/supabase/room-queries";
 import { roomSlugSchema } from "@/lib/validators/common";
+import { MAX_RECEIPTS_PER_ROOM } from "@/lib/validators/limits";
 import {
   validateReceiptImageBytes,
   validateReceiptUploadFile,
@@ -12,7 +15,6 @@ import {
 
 export const runtime = "nodejs";
 
-const RECEIPT_BUCKET = "receipts";
 const UPLOAD_IP_LIMIT_PER_MIN = 15;
 const UPLOAD_ROOM_LIMIT_PER_MIN = 20;
 const ONE_MINUTE_MS = 60_000;
@@ -60,6 +62,9 @@ export async function POST(
       );
     }
 
+    if (isDeclaredBodyTooLarge(request.headers)) {
+      return jsonError(413, "PAYLOAD_TOO_LARGE", "Ukuran foto struk terlalu besar. Maksimal 4 MB.");
+    }
     const { slug } = await context.params;
     const slugParsed = roomSlugSchema.safeParse(slug);
     if (!slugParsed.success) {
@@ -85,6 +90,14 @@ export async function POST(
       );
     }
 
+    const storedCount = await pruneOrphanReceiptsAndCount(room.id).catch(() => null);
+    if (storedCount !== null && storedCount >= MAX_RECEIPTS_PER_ROOM) {
+      return jsonError(
+        409,
+        "RECEIPT_QUOTA_REACHED",
+        `Room ini sudah mencapai batas ${MAX_RECEIPTS_PER_ROOM} foto struk.`,
+      );
+    }
     const formData = await request.formData();
     const rawFile = formData.get("image");
     const fileCheck = validateReceiptUploadFile(rawFile instanceof File ? rawFile : null);

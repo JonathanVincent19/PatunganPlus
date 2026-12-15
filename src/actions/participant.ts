@@ -2,6 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { formatZodError, type ActionResult } from "@/actions/types";
+import { checkActionRateLimit } from "@/lib/security/action-rate-limit";
 import { getSupabaseAdmin } from "@/lib/supabase/admin";
 import { broadcastRoomUpdate } from "@/lib/supabase/broadcast";
 import { assertParticipantInRoom, getRoomBySlug } from "@/lib/supabase/room-queries";
@@ -12,6 +13,7 @@ import {
   type DeleteParticipantInput,
   type UpsertParticipantInput,
 } from "@/lib/validators/participant";
+import { MAX_PARTICIPANTS_PER_ROOM } from "@/lib/validators/limits";
 
 export async function upsertParticipantAction(
   input: UpsertParticipantInput,
@@ -33,6 +35,10 @@ export async function upsertParticipantAction(
         code: "ROOM_NOT_FOUND",
         error: "Room tidak ditemukan.",
       };
+    }
+    const rateLimited = await checkActionRateLimit("participant", room.id);
+    if (rateLimited) {
+      return rateLimited;
     }
 
     const supabase = getSupabaseAdmin();
@@ -83,10 +89,24 @@ export async function upsertParticipantAction(
       };
     }
 
-    const { count } = await supabase
+    const { count, error: countError } = await supabase
       .from("participants")
       .select("id", { count: "exact", head: true })
       .eq("room_id", room.id);
+    if (countError) {
+      return {
+        ok: false,
+        code: "DB_ERROR",
+        error: "Gagal memeriksa jumlah peserta di Room ini.",
+      };
+    }
+    if ((count ?? 0) >= MAX_PARTICIPANTS_PER_ROOM) {
+      return {
+        ok: false,
+        code: "LIMIT_REACHED",
+        error: `Maksimal ${MAX_PARTICIPANTS_PER_ROOM} peserta per Room.`,
+      };
+    }
 
     const avatarColor =
       parsed.data.avatarColor ?? AVATAR_COLORS[(count ?? 0) % AVATAR_COLORS.length];
@@ -146,6 +166,10 @@ export async function deleteParticipantAction(
         code: "ROOM_NOT_FOUND",
         error: "Room tidak ditemukan.",
       };
+    }
+    const rateLimited = await checkActionRateLimit("participant", room.id);
+    if (rateLimited) {
+      return rateLimited;
     }
 
     const ownsParticipant = await assertParticipantInRoom(room.id, parsed.data.participantId);

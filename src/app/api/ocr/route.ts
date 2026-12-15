@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { extractReceiptWithGemini, OcrClientError } from "@/lib/ocr/gemini-client";
 import { reconcileOcrResult } from "@/lib/ocr/reconcile";
 import { consumeRateLimit, extractClientIp } from "@/lib/security/rate-limit";
+import { isDeclaredBodyTooLarge } from "@/lib/security/request-size";
 import { getRoomBySlug } from "@/lib/supabase/room-queries";
 import { roomSlugSchema } from "@/lib/validators/common";
 import { validateReceiptImageBytes, validateReceiptUploadFile } from "@/lib/validators/ocr";
@@ -45,6 +46,9 @@ export async function POST(request: Request) {
       );
     }
 
+    if (isDeclaredBodyTooLarge(request.headers)) {
+      return jsonError(413, "PAYLOAD_TOO_LARGE", "Ukuran foto struk terlalu besar. Maksimal 4 MB.");
+    }
     const formData = await request.formData();
     const rawSlug = formData.get("roomSlug");
     const slugParsed = roomSlugSchema.safeParse(typeof rawSlug === "string" ? rawSlug : "");

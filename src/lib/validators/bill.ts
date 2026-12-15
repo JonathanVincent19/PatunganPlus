@@ -6,6 +6,25 @@ import {
   senderClientIdSchema,
   uuidSchema,
 } from "./common";
+import {
+  MAX_BILL_GRAND_TOTAL,
+  MAX_ITEMS_PER_BILL,
+  MAX_ROUNDING_ABS,
+  MAX_RUPIAH_FIELD,
+} from "./limits";
+
+const MAX_RUPIAH_MESSAGE = `Nominal maksimal Rp ${MAX_RUPIAH_FIELD.toLocaleString("id-ID")} per kolom.`;
+const UUID_SOURCE = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+const RECEIPT_PATH_PATTERN = new RegExp(`^(${UUID_SOURCE})/${UUID_SOURCE}\\.(?:jpg|png|webp|heic|heif)$`);
+
+/**
+ * Path foto struk hanya sah jika persis `<room.id>/<uuid>.<ext>`, yaitu bentuk yang dibuat
+ * oleh route upload. Pola ketat ini menolak segmen tambahan, `..`, dan path ter-encode.
+ */
+export function isReceiptPathForRoom(path: string, roomId: string): boolean {
+  const match = RECEIPT_PATH_PATTERN.exec(path);
+  return match !== null && match[1] === roomId.toLowerCase();
+}
 
 export const billItemInputSchema = z.object({
   id: uuidSchema.optional(),
@@ -19,8 +38,8 @@ export const billItemInputSchema = z.object({
     .int("Kuantitas item harus bilangan bulat.")
     .min(1, "Kuantitas item minimal 1.")
     .max(999, "Kuantitas item maksimal 999."),
-  unitPrice: rupiahNonNegativeSchema,
-  totalPrice: rupiahNonNegativeSchema,
+  unitPrice: rupiahNonNegativeSchema.max(MAX_RUPIAH_FIELD, MAX_RUPIAH_MESSAGE),
+  totalPrice: rupiahNonNegativeSchema.max(MAX_RUPIAH_FIELD, MAX_RUPIAH_MESSAGE),
 });
 
 export const saveBillSchema = z
@@ -33,19 +52,46 @@ export const saveBillSchema = z
       .trim()
       .min(1, "Judul struk wajib diisi.")
       .max(80, "Judul struk maksimal 80 karakter."),
-    receiptImagePath: z.string().trim().min(1).max(300).nullable().optional(),
-    taxAmount: rupiahNonNegativeSchema,
-    serviceCharge: rupiahNonNegativeSchema,
-    discountAmount: rupiahNonNegativeSchema,
-    roundingAdjustment: rupiahSignedSchema,
+    receiptImagePath: z.string().trim().min(1).max(120).nullable().optional(),
+    taxAmount: rupiahNonNegativeSchema.max(MAX_RUPIAH_FIELD, MAX_RUPIAH_MESSAGE),
+    serviceCharge: rupiahNonNegativeSchema.max(MAX_RUPIAH_FIELD, MAX_RUPIAH_MESSAGE),
+    discountAmount: rupiahNonNegativeSchema.max(MAX_RUPIAH_FIELD, MAX_RUPIAH_MESSAGE),
+    roundingAdjustment: rupiahSignedSchema
+      .min(-MAX_ROUNDING_ABS, `Pembulatan maksimal ±Rp ${MAX_ROUNDING_ABS.toLocaleString("id-ID")}.`)
+      .max(MAX_ROUNDING_ABS, `Pembulatan maksimal ±Rp ${MAX_ROUNDING_ABS.toLocaleString("id-ID")}.`),
     items: z
       .array(billItemInputSchema)
       .min(1, "Struk wajib memiliki minimal 1 item.")
-      .max(200, "Maksimal 200 item per struk."),
+      .max(MAX_ITEMS_PER_BILL, `Maksimal ${MAX_ITEMS_PER_BILL} item per struk.`),
     senderClientId: senderClientIdSchema,
   })
   .superRefine((data, ctx) => {
+    const seenItemIds = new Set<string>();
+    data.items.forEach((item, index) => {
+      if (!item.id) return;
+      const normalizedId = item.id.toLowerCase();
+      if (seenItemIds.has(normalizedId)) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["items", index, "id"],
+          message: "ID item duplikat dalam satu struk.",
+        });
+      }
+      seenItemIds.add(normalizedId);
+    });
     const totals = computeBillTotals(data);
+    if (
+      !Number.isSafeInteger(totals.subtotal) ||
+      !Number.isSafeInteger(totals.grandTotal) ||
+      totals.grandTotal > MAX_BILL_GRAND_TOTAL
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["items"],
+        message: `Total struk maksimal Rp ${MAX_BILL_GRAND_TOTAL.toLocaleString("id-ID")}.`,
+      });
+      return;
+    }
     if (data.discountAmount > totals.maxAllowedDiscount) {
       ctx.addIssue({
         code: "custom",

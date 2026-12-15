@@ -1,117 +1,174 @@
+<div align="center">
+
+<img src="public/brand/logomark.png" alt="Logo Patungan+" width="120" />
+
 # Patungan+
 
-> *Satu Link, Beres Tanpa Drama.*
+**Satu Link, Beres Tanpa Drama.**
 
-Aplikasi web kolaboratif **mobile-first** berkonsep **One-Link Room** (Guest Mode tanpa wajib login) yang menggabungkan **AI Receipt OCR Split-Bill** dan **Automatic Expense Mediator (Debt Simplification)** untuk kebutuhan patungan makan atau nongkrong di Indonesia.
+Foto struk, bagikan link ke grup WhatsApp, tiap orang tap pesanannya sendiri.
+Pajak, service, diskon, dan utang-piutang dihitung otomatis sampai rupiah terakhir.
 
----
+![Next.js](https://img.shields.io/badge/Next.js-15-000000?logo=nextdotjs&logoColor=white)
+![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)
+![TypeScript](https://img.shields.io/badge/TypeScript-5-3178C6?logo=typescript&logoColor=white)
+![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-4-06B6D4?logo=tailwindcss&logoColor=white)
+![Supabase](https://img.shields.io/badge/Supabase-Postgres%20%7C%20Realtime%20%7C%20Storage-3FCF8E?logo=supabase&logoColor=white)
+![Gemini](https://img.shields.io/badge/Google_Gemini-OCR-8E75B2?logo=googlegemini&logoColor=white)
+![Vitest](https://img.shields.io/badge/tested_with-Vitest-6E9F18?logo=vitest&logoColor=white)
 
-## Masalah yang Diselesaikan
-
-Saat makan atau nongkrong bareng:
-1. **Satu struk panjang** punya banyak item, pajak PB1, service charge, diskon/voucher, dan pembulatan kasir — menghitung porsi per orang secara manual rawan selisih.
-2. **Beberapa struk dengan pembayar berbeda** (mis. Budi bayar makan, Sari bayar kopi, Dimas bayar parkir) membuat transfer antar teman saling bersilang.
-3. **Wajib daftar akun / install aplikasi** membuat teman grup malas ikut mengisi pesanan.
-
-**Patungan+** menyelesaikannya lewat **1 tautan Room (`/room/[slug]`)**: cukup foto struk, bagikan link ke grup WhatsApp, tiap orang tap pesanannya sendiri secara *real-time*, dan aplikasi otomatis menyederhanakan jumlah transfer seminimal mungkin.
-
----
-
-## Fitur Utama MVP
-
-- **One-Link Guest Room (`/room/[slug]`):** Buat room dengan judul, daftar peserta, dan info rekening/e-wallet opsional tanpa login.
-- **Demo Interaktif (`/demo`):** Coba tap pesanan, split porsi, tandai lunas, dan lihat kalkulasi otomatis secara lokal tanpa menyentuh database.
-- **AI Receipt OCR + Form Review Manual (`POST /api/ocr`):** Memindai foto struk Indonesia via `@google/genai` (*Structured JSON Output*), mendeteksi titik ribuan, PB1/PPN, service charge, diskon, serta memberi peringatan jika hasil penjumlahan item tidak cocok dengan subtotal/grand total sebelum disimpan.
-- **Real-Time Item Claiming:** Tap 1x untuk memilih item atau atur porsi (`- / +` `share_count`), dengan Optimistic UI instan dan sinkronisasi live via Supabase Realtime Broadcast (termasuk `senderClientId` untuk mencegah flicker di tab pengirim).
-- **Virtual Bucket `__UNCLAIMED__`:** Item yang belum diklaim siapa pun tetap menyerap proporsi pajak/service/diskon sehingga tagihan peserta lain tidak ikut membengkak.
-- **Mode Expense Mediator:** Aktif otomatis saat terdapat `>= 2` pembayar berbeda di Room yang sama, menyederhanakan utang-piutang (*greedy matching*) menjadi transaksi seminimal mungkin (`<= N - 1`).
-- **Status Transfer & Deteksi Nominal Berubah:** Toggle **"Sudah Bayar"** persisten di PostgreSQL (`settlements`), otomatis menandai **"Nominal berubah"** jika jumlah klaim/struk diubah setelah sebelumnya ditandai lunas.
-- **Salin untuk WhatsApp & Dynamic OpenGraph Card:** Menghasilkan teks ringkasan rapi siap tempel ke grup WhatsApp, plus pratinjau OpenGraph dinamis (`/room/[slug]/opengraph-image`).
+</div>
 
 ---
 
-## Arsitektur & Keputusan Teknis
+## Kenapa Patungan+
 
-### 1. Pure Financial Engine (`src/lib/engine/`) — Integer-Only & Zero-Discrepancy
-- Seluruh nominal Rupiah (IDR) disimpan dan dihitung sebagai **safe integer** (`BIGINT` di PostgreSQL, `number` safe integer di TypeScript — **nol** floating-point).
-- Pembagian proporsional pajak, service charge, diskon, pembulatan POS, serta split item berbobot memakai **Largest Remainder Method berbasis `BigInt`** (`allocateProportional`) dengan tie-breaker deterministik (`remainder desc -> weight desc -> id asc`).
-- Aturan *Discount Cap*: `discount_amount <= subtotal + tax_amount + service_charge` sehingga promo/voucher 100% (`grand_total = 0`) tetap aman tanpa nilai negatif atau *division-by-zero*.
-- Dijaga oleh suite unit test Vitest (`src/lib/engine/__tests__/`) dengan **coverage >= 99%**.
+Saat makan atau nongkrong bareng, hitungan biasanya jadi drama:
 
-### 2. Keamanan Guest Mode (Anti-Scraping & Anti-IDOR)
-- **RLS Deny-All untuk `anon` & `authenticated`:** Seluruh 6 tabel (`rooms`, `participants`, `bills`, `bill_items`, `item_claims`, `settlements`) mengaktifkan Row Level Security dengan `REVOKE ALL FROM anon, authenticated`. Kunci `anon` di browser hanya dipakai untuk berlangganan channel Realtime Broadcast (`room:${roomId}`).
-- **Validasi Server & Ownership Guard:** Semua mutasi melewati Next.js Server Actions / Route Handlers dengan validasi **Zod** dan pengecekan `assertParticipantInRoom` / `assertBillItemInRoom` / `assertBillInRoom`.
-- **Atomic Bill Save (`save_bill_atomic`):** PostgreSQL RPC menjaga insert/update `bills` dan `bill_items` atomik dalam 1 transaksi serta mempertahankan `item_claims` peserta saat struk diedit.
-- **Private Receipt Storage:** Foto struk disimpan di bucket privat `receipts` (batas server `<= 4 MB`) dan hanya diakses lewat Signed URL berdurasi 15 menit secara *on-demand*.
+- **Satu struk, banyak item.** Ada PB1, service charge, voucher, dan pembulatan kasir. Dibagi manual hampir pasti ada selisih.
+- **Pembayarnya beda-beda.** Budi bayar makan, Sari bayar kopi, Dimas bayar parkir. Transfer antar teman jadi saling silang.
+- **Disuruh daftar akun.** Teman malas install aplikasi, jadi pesanan tidak pernah terisi.
 
----
+Patungan+ memakai satu tautan Room tanpa login. Satu orang memindai struk, semua orang membuka link yang sama, dan aplikasi menyederhanakan jumlah transfer seminimal mungkin.
 
-## Konfigurasi Merek Terpusat (`src/config/brand.ts`)
+## Cara Kerja
 
-Nama merek `Patungan+` bersifat sementara dan seluruh referensinya terpusat di [src/config/brand.ts](file:///Users/jonathanvincent/Patungan+/src/config/brand.ts). Untuk mengganti merek:
+```mermaid
+flowchart LR
+    A["Foto struk"] --> B["OCR Gemini<br/>+ review manual"]
+    B --> C["Room dibuat<br/>/room/slug"]
+    C --> D["Bagikan link<br/>ke grup WhatsApp"]
+    D --> E["Tiap orang tap<br/>pesanannya (real-time)"]
+    E --> F["Expense Mediator<br/>menyederhanakan transfer"]
+    F --> G["Salin ringkasan<br/>ke WhatsApp"]
+```
 
-1. **Tanpa ubah kode:** Setel environment variable `NEXT_PUBLIC_BRAND_NAME="NamaBaru"` di `.env.local` atau Vercel.
-2. **Permanen di kode:** Ubah default fallback, `tagline`, `shortDescription`, dan `whatsappFooter` di `src/config/brand.ts`.
+## Fitur
 
----
+| Fitur | Penjelasan |
+|---|---|
+| **One-Link Guest Room** | Buat room dengan judul dan daftar peserta, tanpa login. Info rekening atau e-wallet bersifat opsional. |
+| **AI Receipt OCR** | Memindai struk Indonesia lewat Google Gemini (Structured JSON). Titik ribuan, PB1/PPN, service, dan diskon dikenali. Hasilnya diperiksa dulu di formulir sebelum disimpan. |
+| **Peringatan selisih** | Jika jumlah item tidak cocok dengan subtotal atau grand total di struk, pengguna diberi tahu sebelum menyimpan. |
+| **Klaim item real-time** | Tap sekali untuk memilih item, atau atur porsi dengan `-` / `+`. UI optimistik, sinkron lewat Supabase Realtime Broadcast. |
+| **Item belum diklaim** | Item tanpa pemilik tetap menyerap bagian pajak, service, dan diskon, sehingga tagihan orang lain tidak membengkak. |
+| **Expense Mediator** | Aktif otomatis jika ada dua pembayar atau lebih. Utang-piutang disederhanakan menjadi paling banyak `N - 1` transfer. |
+| **Status "Sudah Bayar"** | Tersimpan di database. Jika klaim atau struk berubah setelah ditandai lunas, muncul label "Nominal berubah". |
+| **Ringkasan WhatsApp + OpenGraph** | Teks rangkuman siap tempel, dan kartu pratinjau dinamis untuk tautan room. |
+| **Demo interaktif** | `/demo` memungkinkan mencoba semua alur secara lokal tanpa menyentuh database. |
 
-## Setup Lokal
+## Di Balik Layar
 
-### Prasyarat
-- Node.js `>= 20` & `npm`
-- Akun proyek **Supabase** + **Google Gemini API Key**
+### Mesin keuangan murni (`src/lib/engine/`)
 
-### Langkah Instalasi
+- Semua nominal Rupiah adalah **integer aman**: `BIGINT` di PostgreSQL dan `number` safe integer di TypeScript. Tidak ada floating-point.
+- Pajak, service, diskon, pembulatan, dan split item berbobot dibagi dengan **Largest Remainder Method** berbasis `BigInt`. Urutan penentu seri bersifat deterministik (sisa terbesar, lalu bobot, lalu id).
+- Diskon dibatasi `subtotal + pajak + service`, jadi voucher 100% (grand total Rp 0) tetap aman.
+- Mesin ini diuji dengan Vitest. Cakupan kode saat ini 99,46% (`npm run test:coverage`).
+
+### Keamanan Guest Mode
+
+- **RLS deny-all** untuk `anon` dan `authenticated` di enam tabel. Kunci `anon` di browser hanya dipakai untuk berlangganan channel Realtime.
+- **Semua mutasi lewat server.** Server Action dan Route Handler memvalidasi input dengan Zod, lalu memeriksa bahwa peserta, struk, dan item benar-benar milik room tersebut.
+- **Simpan struk atomik.** RPC `save_bill_atomic` menyimpan struk dan item dalam satu transaksi dan mempertahankan klaim peserta saat struk diedit.
+- **Foto struk privat.** Disimpan di bucket `receipts` dan dibuka lewat Signed URL 15 menit. Path foto harus berbentuk `<room.id>/<uuid>.<ext>`.
+- **Batas dan rate limit.** Nominal, jumlah struk, peserta, dan foto per room dibatasi. Server Action dan endpoint publik memakai rate limit per IP dan per room. Nilai batasnya ada di [`src/lib/validators/limits.ts`](src/lib/validators/limits.ts).
+
+Model ancaman lengkap ada di [THREAT-MODEL.md](THREAT-MODEL.md).
+
+## Tech Stack
+
+| Lapisan | Teknologi |
+|---|---|
+| Framework | Next.js 15 (App Router, Server Actions), React 19 |
+| Bahasa | TypeScript |
+| UI | Tailwind CSS 4, class-variance-authority, lucide-react |
+| Data | Supabase PostgreSQL, Storage privat, Realtime Broadcast |
+| AI | Google Gemini lewat `@google/genai` |
+| Validasi | Zod 4 |
+| Pengujian | Vitest |
+
+## Mulai Cepat
+
+Prasyarat: Node.js 20 atau lebih baru, sebuah proyek [Supabase](https://supabase.com), dan [API key Gemini](https://aistudio.google.com/apikey).
 
 ```bash
-# 1. Install dependensi
+git clone https://github.com/JonathanVincent19/Patungan-.git
+cd Patungan-
 npm install
-
-# 2. Salin template environment variables
-cp .env.example .env.local
+cp .env.example .env.local   # lalu isi nilainya
 ```
 
-Isi `.env.local`:
-- `NEXT_PUBLIC_APP_URL` — `http://localhost:3000` (lokal) atau domain produksi Vercel.
-- `NEXT_PUBLIC_BRAND_NAME` — opsional (default `"Patungan+"`).
-- `NEXT_PUBLIC_SUPABASE_URL` & `NEXT_PUBLIC_SUPABASE_ANON_KEY` — dari Supabase Project Settings -> API.
-- `SUPABASE_SERVICE_ROLE_KEY` — server-only secret dari Supabase Project Settings -> API.
-- `GEMINI_API_KEY` — dari Google AI Studio (`https://aistudio.google.com/apikey`).
-- `GEMINI_OCR_MODEL` — model Gemini OCR (default `"gemini-2.5-flash"`, mis. `"gemini-3.5-flash-lite"`).
+Siapkan database:
 
-### Migrasi Database & Storage Supabase
-1. Jalankan SQL di [supabase/migrations/0001_initial_schema.sql](file:///Users/jonathanvincent/Patungan+/supabase/migrations/0001_initial_schema.sql) lewat **Supabase SQL Editor** (membuat 6 tabel, constraint `BIGINT`, RLS deny-all, dan fungsi RPC `save_bill_atomic`).
-2. Pastikan Private Storage Bucket bernama `receipts` tersedia (`public = false`, batas file `4 MB` / `4194304` bytes).
+1. Jalankan [`0001_initial_schema.sql`](supabase/migrations/0001_initial_schema.sql) dan [`0002_security_hardening.sql`](supabase/migrations/0002_security_hardening.sql) di Supabase SQL Editor, berurutan.
+2. Pastikan bucket privat `receipts` ada (`public = false`, batas file 4 MB). Migrasi pertama sudah membuatnya.
 
-### Menjalankan Server & Pengujian
+Jalankan:
 
 ```bash
-# Jalankan development server
 npm run dev
-
-# Verifikasi kualitas kode & test suite
-npm run typecheck
-npm run lint
-npm run test
-npm run test:coverage
 ```
 
----
+Buka <http://localhost:3000>, atau <http://localhost:3000/demo> untuk mencoba tanpa database.
 
-## Deployment Checklist (Vercel)
+### Environment variables
 
-1. Push repositori ke GitHub/GitLab dan impor proyek ke **Vercel**.
-2. Setel seluruh Environment Variables di **Vercel Project Settings -> Environment Variables**:
-   - `NEXT_PUBLIC_APP_URL` = `https://<domain-produksi-kamu>` *(wajib tanpa trailing slash agar metadata OpenGraph & link akurat)*
-   - `NEXT_PUBLIC_BRAND_NAME` = nama merek pilihanmu
-   - `NEXT_PUBLIC_SUPABASE_URL`
-   - `NEXT_PUBLIC_SUPABASE_ANON_KEY`
-   - `SUPABASE_SERVICE_ROLE_KEY` *(pastikan tidak memakai prefix `NEXT_PUBLIC_`)*
-   - `GEMINI_API_KEY` *(server-only)*
-   - `GEMINI_OCR_MODEL`
-3. Pastikan migrasi `0001_initial_schema.sql` dan private bucket `receipts` sudah aktif di proyek Supabase produksi.
-4. Deploy lalu uji end-to-end di browser HP sungguhan:
-   - Buat Room baru -> tambah/edit rekening di tab **Peserta**.
-   - Foto struk Indonesia nyata via `/api/ocr` -> tinjau di Form Verifikasi -> simpan.
-   - Buka tautan Room yang sama di 2 perangkat berbeda -> pastikan klaim item & status **Lunas** tersinkronisasi live.
-   - Uji **Salin untuk WhatsApp** dan tempel ke chat WhatsApp (cek format bold, nominal, rekening, serta kartu OpenGraph preview).
+| Variabel | Wajib | Keterangan |
+|---|---|---|
+| `NEXT_PUBLIC_APP_URL` | Tidak | URL aplikasi tanpa garis miring di akhir. Default `http://localhost:3000`. |
+| `NEXT_PUBLIC_BRAND_NAME` | Tidak | Mengganti nama merek tanpa mengubah kode. Default `Patungan+`. |
+| `NEXT_PUBLIC_SUPABASE_URL` | Ya | Supabase Project Settings, API. |
+| `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Ya | Supabase Project Settings, API. |
+| `SUPABASE_SERVICE_ROLE_KEY` | Ya | Rahasia server. Jangan diberi prefix `NEXT_PUBLIC_`. |
+| `GEMINI_API_KEY` | Untuk OCR | Rahasia server. Tanpa ini, input struk tetap bisa dilakukan manual. |
+| `GEMINI_OCR_MODEL` | Tidak | Default `gemini-3.5-flash-lite`. |
+
+## Skrip
+
+| Perintah | Fungsi |
+|---|---|
+| `npm run dev` | Server pengembangan |
+| `npm run build` / `npm start` | Build dan jalankan produksi |
+| `npm run typecheck` | Pemeriksaan tipe TypeScript |
+| `npm run lint` | ESLint |
+| `npm test` | Seluruh test Vitest |
+| `npm run test:coverage` | Test dengan laporan cakupan |
+
+## Struktur Proyek
+
+```text
+src/
+├── actions/            Server Actions (room, peserta, struk, klaim, pelunasan)
+├── app/                Halaman App Router dan Route Handlers (/api/ocr, /api/rooms/...)
+├── components/         UI room, form struk, settlement, dan komponen dasar
+├── hooks/              Sinkronisasi real-time
+├── lib/
+│   ├── engine/         Mesin keuangan murni (alokasi, split, settlement, WhatsApp)
+│   ├── ocr/            Klien Gemini dan rekonsiliasi hasil OCR
+│   ├── security/       Rate limit dan batas ukuran request
+│   ├── supabase/       Klien, query room, penyimpanan struk
+│   └── validators/     Skema Zod dan batas operasional
+supabase/migrations/    Skema database, RLS, dan RPC
+docs/                   PRD, arsitektur, dan daftar tugas
+```
+
+## Deploy ke Vercel
+
+1. Impor repositori ini ke Vercel.
+2. Isi semua environment variable di atas (`NEXT_PUBLIC_APP_URL` memakai domain produksi).
+3. Pastikan migrasi dan bucket `receipts` sudah ada di proyek Supabase produksi.
+4. Setelah deploy, coba di HP: buat room, pindai struk, buka link yang sama di dua perangkat, lalu salin ringkasan ke WhatsApp.
+
+Catatan: rate limiter bersifat in-memory per instance, jadi batasnya tidak dibagi antar instance serverless. Untuk lalu lintas besar, pindahkan ke penyimpanan bersama seperti Redis.
+
+## Dokumentasi
+
+- [PRD](docs/PRD.md): kebutuhan produk
+- [Arsitektur](docs/ARCHITECTURE.md): alur data, kontrak API, dan spesifikasi mesin keuangan
+- [Model ancaman](THREAT-MODEL.md): batas kepercayaan dan invarian keamanan
+- [Daftar tugas](docs/TASKS.md)
+
+## Mengganti Nama Merek
+
+Nama `Patungan+` terpusat di [`src/config/brand.ts`](src/config/brand.ts). Isi `NEXT_PUBLIC_BRAND_NAME` untuk mengganti tanpa mengubah kode, atau ubah nilai default, tagline, dan teks footer WhatsApp di file itu.

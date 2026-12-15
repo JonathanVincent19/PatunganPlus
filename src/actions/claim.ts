@@ -2,6 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { formatZodError, type ActionResult } from "@/actions/types";
+import { checkActionRateLimit } from "@/lib/security/action-rate-limit";
 import { getSupabaseAdmin } from "@/lib/supabase/admin";
 import { broadcastRoomUpdate } from "@/lib/supabase/broadcast";
 import {
@@ -31,6 +32,10 @@ export async function setItemClaimAction(
         code: "ROOM_NOT_FOUND",
         error: "Room tidak ditemukan.",
       };
+    }
+    const rateLimited = await checkActionRateLimit("claim", room.id);
+    if (rateLimited) {
+      return rateLimited;
     }
 
     const [ownsItem, ownsParticipant] = await Promise.all([

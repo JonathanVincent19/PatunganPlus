@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { avatarColorSchema } from "./common";
+import { MAX_PARTICIPANTS_PER_ROOM } from "./limits";
 
 export const initialParticipantInputSchema = z.object({
   name: z
@@ -31,7 +32,7 @@ export const createRoomSchema = z.object({
   participants: z
     .array(initialParticipantInputSchema)
     .min(2, "Minimal masukkan 2 peserta untuk membuat Room.")
-    .max(50, "Maksimal 50 peserta per Room."),
+    .max(MAX_PARTICIPANTS_PER_ROOM, `Maksimal ${MAX_PARTICIPANTS_PER_ROOM} peserta per Room.`),
 });
 
 export type CreateRoomInput = z.input<typeof createRoomSchema>;

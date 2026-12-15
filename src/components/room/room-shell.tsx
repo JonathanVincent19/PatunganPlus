@@ -173,19 +173,30 @@ export function RoomShell({
     [roomSnapshot.bills, selectedBillId],
   );
 
-  const settlementResult = React.useMemo(
-    () =>
-      calculateRoomBalances(
-        roomSnapshot.participants.map((p) => ({
-          id: p.id,
-          name: p.name,
-          paymentMethod: p.paymentMethod,
-          paymentAccount: p.paymentAccount,
-        })),
-        toEngineBills(roomSnapshot.bills),
-      ),
-    [roomSnapshot.participants, roomSnapshot.bills],
-  );
+  const { settlementResult, settlementCalcFailed } = React.useMemo(() => {
+    const engineParticipants = roomSnapshot.participants.map((p) => ({
+      id: p.id,
+      name: p.name,
+      paymentMethod: p.paymentMethod,
+      paymentAccount: p.paymentAccount,
+    }));
+    try {
+      return {
+        settlementResult: calculateRoomBalances(
+          engineParticipants,
+          toEngineBills(roomSnapshot.bills),
+        ),
+        settlementCalcFailed: false,
+      };
+    } catch {
+      // Data tersimpan yang tidak konsisten (mis. angka di luar batas aman) tidak boleh
+      // membuat seluruh Room crash. Tampilkan hasil kosong dan beri tahu pengguna.
+      return {
+        settlementResult: calculateRoomBalances(engineParticipants, []),
+        settlementCalcFailed: true,
+      };
+    }
+  }, [roomSnapshot.participants, roomSnapshot.bills]);
 
   const unclaimedSummary = React.useMemo(() => {
     let count = 0;
@@ -821,6 +832,15 @@ export function RoomShell({
           </div>
         ) : null}
 
+        {settlementCalcFailed ? (
+          <div
+            role="alert"
+            className="rounded-xl border border-red-200 bg-[var(--owe-soft)] px-3.5 py-2.5 text-xs font-medium text-[var(--owe)]"
+          >
+            Perhitungan patungan gagal karena ada data struk yang tidak valid. Periksa nominal di
+            setiap struk, lalu simpan ulang.
+          </div>
+        ) : null}
         {actionError ? (
           <div
             role="alert"

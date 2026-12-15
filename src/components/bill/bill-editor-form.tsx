@@ -18,6 +18,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { RupiahText } from "@/components/ui/rupiah-text";
 import { formatRupiah } from "@/lib/formatters/currency";
+import { MAX_ROUNDING_ABS, MAX_RUPIAH_FIELD } from "@/lib/validators/limits";
 import type { BillRecord, ParticipantRecord } from "@/lib/supabase/types";
 import { computeBillTotals } from "@/lib/validators/bill";
 import type { OcrDraftBill, OcrValidationSummary } from "@/lib/validators/ocr";
@@ -53,7 +54,8 @@ function parseNonNegativeInt(raw: string): number {
   const digits = raw.replace(/[^\d]/g, "");
   if (!digits) return 0;
   const parsed = Number.parseInt(digits, 10);
-  return Number.isSafeInteger(parsed) ? parsed : 0;
+  if (!Number.isSafeInteger(parsed)) return 0;
+  return Math.min(parsed, MAX_RUPIAH_FIELD);
 }
 
 function sanitizeQuantityInput(raw: string): string {
@@ -73,7 +75,8 @@ function parseSignedInt(raw: string): number {
   if (!digits) return 0;
   const parsed = Number.parseInt(digits, 10);
   if (!Number.isSafeInteger(parsed)) return 0;
-  return isNeg ? -parsed : parsed;
+  const clamped = Math.min(parsed, MAX_ROUNDING_ABS);
+  return isNeg ? -clamped : clamped;
 }
 
 function createEmptyItem(index: number): DraftBillItem {

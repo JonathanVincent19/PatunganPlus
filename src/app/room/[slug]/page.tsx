@@ -4,6 +4,7 @@ import { RoomShell } from "@/components/room/room-shell";
 import { BRAND_CONFIG } from "@/config/brand";
 import { formatRupiah } from "@/lib/formatters/currency";
 import { getRoomSnapshotBySlug } from "@/lib/supabase/room-queries";
+import { roomSlugSchema } from "@/lib/validators/common";
 
 export const dynamic = "force-dynamic";
 
@@ -24,6 +25,14 @@ interface RoomPageProps {
 
 export async function generateMetadata({ params }: RoomPageProps): Promise<Metadata> {
   const { slug } = await params;
+
+  if (!roomSlugSchema.safeParse(slug).success) {
+    return {
+      title: "Room Tidak Ditemukan",
+      description: BRAND_CONFIG.shortDescription,
+      robots: ROOM_ROBOTS,
+    };
+  }
 
   try {
     const snapshot = await getRoomSnapshotBySlug(slug);
@@ -70,6 +79,9 @@ export async function generateMetadata({ params }: RoomPageProps): Promise<Metad
 
 export default async function RoomPage({ params }: RoomPageProps) {
   const { slug } = await params;
+  if (!roomSlugSchema.safeParse(slug).success) {
+    notFound();
+  }
   const snapshot = await getRoomSnapshotBySlug(slug);
 
   if (!snapshot) {

@@ -2,6 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { formatZodError, type ActionResult } from "@/actions/types";
+import { checkActionRateLimit } from "@/lib/security/action-rate-limit";
 import { getSupabaseAdmin } from "@/lib/supabase/admin";
 import { broadcastRoomUpdate } from "@/lib/supabase/broadcast";
 import {
@@ -13,12 +14,14 @@ import {
   computeBillTotals,
   deleteBillSchema,
   getReceiptSignedUrlSchema,
+  isReceiptPathForRoom,
   saveBillSchema,
   type DeleteBillInput,
   type GetReceiptSignedUrlInput,
   type SaveBillInput,
 } from "@/lib/validators/bill";
 
+import { MAX_BILLS_PER_ROOM } from "@/lib/validators/limits";
 const RECEIPT_BUCKET = "receipts";
 const SIGNED_URL_EXPIRES_SECONDS = 900; // 15 menit
 
@@ -43,6 +46,10 @@ export async function saveBillAction(
         error: "Room tidak ditemukan.",
       };
     }
+    const rateLimited = await checkActionRateLimit("bill", room.id);
+    if (rateLimited) {
+      return rateLimited;
+    }
 
     const payerValid = await assertParticipantInRoom(room.id, parsed.data.paidByParticipantId);
     if (!payerValid) {
@@ -66,7 +73,7 @@ export async function saveBillAction(
 
     if (parsed.data.receiptImagePath) {
       const path = parsed.data.receiptImagePath;
-      if (!path.startsWith(`${room.id}/`) || path.includes("..")) {
+      if (!isReceiptPathForRoom(path, room.id)) {
         return {
           ok: false,
           code: "FORBIDDEN",
@@ -76,6 +83,13 @@ export async function saveBillAction(
     }
 
     const { subtotal, grandTotal } = computeBillTotals(parsed.data);
+    if (!Number.isSafeInteger(subtotal) || !Number.isSafeInteger(grandTotal)) {
+      return {
+        ok: false,
+        code: "VALIDATION_ERROR",
+        error: "Total struk terlalu besar.",
+      };
+    }
     const itemsPayload = parsed.data.items.map((item, index) => ({
       id: item.id ?? null,
       name: item.name,
@@ -86,6 +100,26 @@ export async function saveBillAction(
     }));
 
     const supabase = getSupabaseAdmin();
+    if (!parsed.data.billId) {
+      const { count, error: countError } = await supabase
+        .from("bills")
+        .select("id", { count: "exact", head: true })
+        .eq("room_id", room.id);
+      if (countError) {
+        return {
+          ok: false,
+          code: "DB_ERROR",
+          error: "Gagal memeriksa jumlah struk di Room ini.",
+        };
+      }
+      if ((count ?? 0) >= MAX_BILLS_PER_ROOM) {
+        return {
+          ok: false,
+          code: "LIMIT_REACHED",
+          error: `Maksimal ${MAX_BILLS_PER_ROOM} struk per Room.`,
+        };
+      }
+    }
     const { data: savedBillId, error } = await supabase.rpc("save_bill_atomic", {
       p_room_id: room.id,
       p_bill_id: parsed.data.billId ?? null,
@@ -144,6 +178,10 @@ export async function deleteBillAction(
         code: "ROOM_NOT_FOUND",
         error: "Room tidak ditemukan.",
       };
+    }
+    const rateLimited = await checkActionRateLimit("bill", room.id);
+    if (rateLimited) {
+      return rateLimited;
     }
 
     const supabase = getSupabaseAdmin();
@@ -223,6 +261,10 @@ export async function getReceiptSignedUrlAction(
         error: "Room tidak ditemukan.",
       };
     }
+    const rateLimited = await checkActionRateLimit("bill", room.id);
+    if (rateLimited) {
+      return rateLimited;
+    }
 
     const supabase = getSupabaseAdmin();
     const { data: bill, error: fetchError } = await supabase
@@ -256,6 +298,13 @@ export async function getReceiptSignedUrlAction(
       };
     }
 
+    if (!isReceiptPathForRoom(bill.receipt_image_path, room.id)) {
+      return {
+        ok: false,
+        code: "RECEIPT_NOT_FOUND",
+        error: "Lampiran foto struk tidak valid.",
+      };
+    }
     const { data: signed, error: signError } = await supabase.storage
       .from(RECEIPT_BUCKET)
       .createSignedUrl(bill.receipt_image_path, SIGNED_URL_EXPIRES_SECONDS);
