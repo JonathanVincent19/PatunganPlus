@@ -9,39 +9,24 @@
  * Semua status ini tersimpan di browser. Server tidak bisa membedakan Host dan tamu.
  */
 
-/**
- * Room yang dibuat sebelum waktu ini dibuat oleh versi lama yang belum menyimpan penanda
- * Host. Untuk room seperti itu, browser yang identitasnya peserta pertama dianggap Host.
- * Ubah ke waktu deploy fitur ini ke produksi.
- */
-export const HOST_FLAG_SINCE = "2026-12-16T00:00:00+07:00";
-
 export interface ResolveHostInput {
   demoMode: boolean;
   /** ID peserta milik Host yang tersimpan di browser ini, jika ada. */
   storedHostId: string | null;
-  /** Identitas aktif yang tersimpan di browser ini, jika ada. */
-  savedIdentityId: string | null;
-  roomCreatedAt: string;
   /** Peserta room, urut dari yang paling awal dibuat. */
   participants: ReadonlyArray<{ id: string }>;
 }
 
-/** Mengembalikan ID peserta milik Host jika browser ini adalah Host, atau null. */
+/**
+ * Mengembalikan ID peserta milik Host jika browser ini adalah Host, atau null.
+ * Host hanya dikenali dari penanda yang disimpan browser pembuat room. Room yang dibuat
+ * sebelum fitur ini tidak punya penanda, jadi di room itu tidak ada Host.
+ */
 export function resolveHostParticipantId(input: ResolveHostInput): string | null {
-  const firstParticipantId = input.participants[0]?.id ?? null;
   if (input.demoMode) {
-    return firstParticipantId;
+    return input.participants[0]?.id ?? null;
   }
-  if (input.storedHostId) {
-    return input.storedHostId;
-  }
-  const createdAt = Date.parse(input.roomCreatedAt);
-  const isLegacyRoom = Number.isFinite(createdAt) && createdAt < Date.parse(HOST_FLAG_SINCE);
-  if (isLegacyRoom && firstParticipantId && input.savedIdentityId === firstParticipantId) {
-    return firstParticipantId;
-  }
-  return null;
+  return input.storedHostId;
 }
 
 export interface IdentityState {

@@ -58,12 +58,7 @@ import {
   getIdentityState,
   resolveHostParticipantId,
 } from "@/lib/utils/identity-lock";
-import {
-  loadRoomHost,
-  loadRoomIdentity,
-  saveRoomHost,
-  saveRoomIdentity,
-} from "@/lib/utils/room-identity";
+import { loadRoomHost, loadRoomIdentity, saveRoomIdentity } from "@/lib/utils/room-identity";
 
 type RoomTab = "bills" | "participants" | "summary";
 
@@ -147,18 +142,11 @@ export function RoomShell({
   React.useEffect(() => {
     const slug = roomSnapshot.room.slug;
     const savedId = loadRoomIdentity(slug);
-    const storedHostId = loadRoomHost(slug);
     const resolvedHostId = resolveHostParticipantId({
       demoMode,
-      storedHostId,
-      savedIdentityId: savedId,
-      roomCreatedAt: roomSnapshot.room.createdAt,
+      storedHostId: loadRoomHost(slug),
       participants: roomSnapshot.participants,
     });
-    if (resolvedHostId && !storedHostId && !demoMode) {
-      // Room lama: simpan penanda supaya status Host tetap ada setelah berganti peran.
-      saveRoomHost(slug, resolvedHostId);
-    }
     setHostParticipantId(resolvedHostId);
 
     const hasParticipant = (id: string | null) =>
@@ -179,7 +167,7 @@ export function RoomShell({
         setIdentityPickerOpen(true);
       }
     }
-  }, [roomSnapshot.room.slug, roomSnapshot.room.createdAt, roomSnapshot.participants, demoMode]);
+  }, [roomSnapshot.room.slug, roomSnapshot.participants, demoMode]);
 
   React.useEffect(() => {
     if (roomSnapshot.bills.length === 0) {
