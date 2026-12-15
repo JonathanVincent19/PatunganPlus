@@ -15,6 +15,7 @@ const eslintConfig = [
       ".next/**",
       ".agents/**",
       "design-system/**",
+      "marketing/**",
       "coverage/**",
       "node_modules/**",
       "next-env.d.ts",
