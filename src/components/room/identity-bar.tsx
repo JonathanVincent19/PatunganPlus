@@ -366,8 +366,7 @@ export function IdentityBar({
               {isConfirming ? (
                 <div className="space-y-2 rounded-xl border border-[#A7F3D0] bg-[#ECFDF5] p-3">
                   <p className="text-xs leading-relaxed text-[#065F46]">
-                    Masuk sebagai <strong className="font-semibold">{participant.name}</strong>? Nama
-                    tidak bisa diganti setelah ini.
+                    Masuk sebagai <strong className="font-semibold">{participant.name}</strong>?
                     {isAlreadyActive
                       ? ` ${participant.name} sudah aktif di room, pastikan ini benar kamu.`
                       : ""}
