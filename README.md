@@ -93,8 +93,8 @@ Model ancaman lengkap ada di [THREAT-MODEL.md](THREAT-MODEL.md).
 Prasyarat: Node.js 22.12 atau lebih baru, sebuah proyek [Supabase](https://supabase.com), dan [API key Gemini](https://aistudio.google.com/apikey).
 
 ```bash
-git clone https://github.com/JonathanVincent19/Patungan-.git
-cd Patungan-
+git clone https://github.com/JonathanVincent19/PatunganPlus.git
+cd PatunganPlus
 npm install
 cp .env.example .env.local   # lalu isi nilainya
 ```
