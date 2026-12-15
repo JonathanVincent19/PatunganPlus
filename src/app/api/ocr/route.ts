@@ -1,0 +1,118 @@
+import { NextResponse } from "next/server";
+import { extractReceiptWithGemini, OcrClientError } from "@/lib/ocr/gemini-client";
+import { reconcileOcrResult } from "@/lib/ocr/reconcile";
+import { consumeRateLimit, extractClientIp } from "@/lib/security/rate-limit";
+import { getRoomBySlug } from "@/lib/supabase/room-queries";
+import { roomSlugSchema } from "@/lib/validators/common";
+import { validateReceiptImageBytes, validateReceiptUploadFile } from "@/lib/validators/ocr";
+
+export const runtime = "nodejs";
+export const maxDuration = 30;
+
+const OCR_IP_LIMIT_PER_MIN = 10;
+const OCR_ROOM_LIMIT_PER_MIN = 15;
+const ONE_MINUTE_MS = 60_000;
+
+function jsonError(
+  status: number,
+  code: string,
+  error: string,
+  extraHeaders?: Record<string, string>,
+) {
+  return NextResponse.json(
+    { ok: false, code, error },
+    {
+      status,
+      headers: { "Cache-Control": "no-store", ...extraHeaders },
+    },
+  );
+}
+
+export async function POST(request: Request) {
+  try {
+    const clientIp = extractClientIp(request.headers);
+    const ipRate = consumeRateLimit({
+      key: `ocr:ip:${clientIp}`,
+      limit: OCR_IP_LIMIT_PER_MIN,
+      windowMs: ONE_MINUTE_MS,
+    });
+    if (!ipRate.allowed) {
+      return jsonError(
+        429,
+        "RATE_LIMITED",
+        "Terlalu banyak permintaan scan struk. Coba lagi sebentar atau ketik itemnya manual.",
+        { "Retry-After": String(ipRate.retryAfterSeconds) },
+      );
+    }
+
+    const formData = await request.formData();
+    const rawSlug = formData.get("roomSlug");
+    const slugParsed = roomSlugSchema.safeParse(typeof rawSlug === "string" ? rawSlug : "");
+
+    if (!slugParsed.success) {
+      return jsonError(400, "INVALID_ROOM", "Slug Room tidak valid.");
+    }
+
+    const room = await getRoomBySlug(slugParsed.data);
+    if (!room) {
+      return jsonError(404, "ROOM_NOT_FOUND", "Room tidak ditemukan.");
+    }
+
+    const roomRate = consumeRateLimit({
+      key: `ocr:room:${room.id}`,
+      limit: OCR_ROOM_LIMIT_PER_MIN,
+      windowMs: ONE_MINUTE_MS,
+    });
+    if (!roomRate.allowed) {
+      return jsonError(
+        429,
+        "RATE_LIMITED",
+        "Room ini terlalu sering memindai struk dalam 1 menit terakhir. Coba lagi sebentar.",
+        { "Retry-After": String(roomRate.retryAfterSeconds) },
+      );
+    }
+
+    const rawFile = formData.get("image");
+    const fileCheck = validateReceiptUploadFile(rawFile instanceof File ? rawFile : null);
+    if (!fileCheck.ok) {
+      return jsonError(400, "INVALID_FILE", fileCheck.error);
+    }
+
+    const bytes = new Uint8Array(await fileCheck.file.arrayBuffer());
+    const magicCheck = validateReceiptImageBytes(bytes);
+    if (!magicCheck.ok) {
+      return jsonError(400, "INVALID_FILE", magicCheck.error);
+    }
+
+    const base64Image = Buffer.from(bytes).toString("base64");
+
+    const extracted = await extractReceiptWithGemini({
+      base64Image,
+      mimeType: magicCheck.mimeType,
+    });
+
+    const reconciled = reconcileOcrResult(extracted);
+    if (!reconciled.ok) {
+      return jsonError(422, reconciled.code, reconciled.error);
+    }
+
+    return NextResponse.json(
+      { ok: true, data: reconciled.data },
+      {
+        status: 200,
+        headers: { "Cache-Control": "no-store" },
+      },
+    );
+  } catch (error) {
+    if (error instanceof OcrClientError) {
+      const status = error.code === "OCR_PARSE_FAILED" ? 502 : 503;
+      return jsonError(status, error.code, error.message);
+    }
+
+    return jsonError(
+      500,
+      "OCR_SERVER_ERROR",
+      "Terjadi gangguan saat memproses foto struk. Silakan coba lagi atau isi manual.",
+    );
+  }
+}

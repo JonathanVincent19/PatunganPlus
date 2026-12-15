@@ -1,0 +1,314 @@
+import "server-only";
+import { getSupabaseAdmin } from "./admin";
+import {
+  AVATAR_COLORS,
+  type AvatarColor,
+  type BillItemRecord,
+  type BillRecord,
+  type ItemClaimRecord,
+  type ParticipantRecord,
+  type RoomRecord,
+  type RoomSnapshot,
+  type SettlementRecord,
+} from "./types";
+
+interface DbRoomRow {
+  id: string;
+  slug: string;
+  title: string;
+  created_at: string;
+  updated_at: string;
+}
+
+interface DbParticipantRow {
+  id: string;
+  room_id: string;
+  name: string;
+  payment_method: string | null;
+  payment_account: string | null;
+  avatar_color: string;
+  created_at: string;
+}
+
+interface DbBillRow {
+  id: string;
+  room_id: string;
+  paid_by_participant_id: string;
+  title: string;
+  receipt_image_path: string | null;
+  subtotal: number | string;
+  tax_amount: number | string;
+  service_charge: number | string;
+  discount_amount: number | string;
+  rounding_adjustment: number | string;
+  grand_total: number | string;
+  created_at: string;
+  updated_at: string;
+}
+
+interface DbBillItemRow {
+  id: string;
+  bill_id: string;
+  room_id: string;
+  name: string;
+  quantity: number | string;
+  unit_price: number | string;
+  total_price: number | string;
+  sort_order: number | string;
+}
+
+interface DbItemClaimRow {
+  id: string;
+  bill_item_id: string;
+  participant_id: string;
+  room_id: string;
+  share_count: number | string;
+  created_at: string;
+}
+
+interface DbSettlementRow {
+  id: string;
+  room_id: string;
+  from_participant_id: string;
+  to_participant_id: string;
+  amount: number | string;
+  is_paid: boolean;
+  paid_at: string | null;
+  updated_at: string;
+}
+
+function toSafeInt(value: number | string, fieldName: string): number {
+  const num = typeof value === "number" ? value : Number(value);
+  if (!Number.isSafeInteger(num)) {
+    throw new Error(`Nilai kolom ${fieldName} bukan integer aman: ${String(value)}`);
+  }
+  return num === 0 ? 0 : num;
+}
+
+function normalizeAvatarColor(raw: string): AvatarColor {
+  if ((AVATAR_COLORS as readonly string[]).includes(raw)) {
+    return raw as AvatarColor;
+  }
+  return "emerald";
+}
+
+/**
+ * Mengambil metadata dasar Room berdasarkan slug URL.
+ */
+export async function getRoomBySlug(slug: string): Promise<RoomRecord | null> {
+  const supabase = getSupabaseAdmin();
+  const { data, error } = await supabase
+    .from("rooms")
+    .select("id, slug, title, created_at, updated_at")
+    .eq("slug", slug)
+    .maybeSingle<DbRoomRow>();
+
+  if (error) {
+    throw new Error(`Gagal memuat Room: ${error.message}`);
+  }
+  if (!data) {
+    return null;
+  }
+
+  return {
+    id: data.id,
+    slug: data.slug,
+    title: data.title,
+    createdAt: data.created_at,
+    updatedAt: data.updated_at,
+  };
+}
+
+/**
+ * Memuat snapshot lengkap Room (peserta, struk, item, klaim, settlement) tanpa membuat Signed URL.
+ */
+export async function getRoomSnapshotBySlug(slug: string): Promise<RoomSnapshot | null> {
+  const room = await getRoomBySlug(slug);
+  if (!room) {
+    return null;
+  }
+
+  const supabase = getSupabaseAdmin();
+  const [participantsRes, billsRes, billItemsRes, claimsRes, settlementsRes] = await Promise.all([
+    supabase
+      .from("participants")
+      .select("id, room_id, name, payment_method, payment_account, avatar_color, created_at")
+      .eq("room_id", room.id)
+      .order("created_at", { ascending: true }),
+    supabase
+      .from("bills")
+      .select(
+        "id, room_id, paid_by_participant_id, title, receipt_image_path, subtotal, tax_amount, service_charge, discount_amount, rounding_adjustment, grand_total, created_at, updated_at",
+      )
+      .eq("room_id", room.id)
+      .order("created_at", { ascending: true }),
+    supabase
+      .from("bill_items")
+      .select("id, bill_id, room_id, name, quantity, unit_price, total_price, sort_order")
+      .eq("room_id", room.id)
+      .order("sort_order", { ascending: true })
+      .order("created_at", { ascending: true }),
+    supabase
+      .from("item_claims")
+      .select("id, bill_item_id, participant_id, room_id, share_count, created_at")
+      .eq("room_id", room.id)
+      .order("created_at", { ascending: true }),
+    supabase
+      .from("settlements")
+      .select(
+        "id, room_id, from_participant_id, to_participant_id, amount, is_paid, paid_at, updated_at",
+      )
+      .eq("room_id", room.id),
+  ]);
+
+  if (participantsRes.error) {
+    throw new Error(`Gagal memuat peserta: ${participantsRes.error.message}`);
+  }
+  if (billsRes.error) {
+    throw new Error(`Gagal memuat struk: ${billsRes.error.message}`);
+  }
+  if (billItemsRes.error) {
+    throw new Error(`Gagal memuat item struk: ${billItemsRes.error.message}`);
+  }
+  if (claimsRes.error) {
+    throw new Error(`Gagal memuat klaim item: ${claimsRes.error.message}`);
+  }
+  if (settlementsRes.error) {
+    throw new Error(`Gagal memuat status settlement: ${settlementsRes.error.message}`);
+  }
+
+  const participants: ParticipantRecord[] = ((participantsRes.data ?? []) as DbParticipantRow[]).map(
+    (row) => ({
+      id: row.id,
+      roomId: row.room_id,
+      name: row.name,
+      paymentMethod: row.payment_method,
+      paymentAccount: row.payment_account,
+      avatarColor: normalizeAvatarColor(row.avatar_color),
+      createdAt: row.created_at,
+    }),
+  );
+
+  const claimsByItemId = new Map<string, ItemClaimRecord[]>();
+  for (const row of (claimsRes.data ?? []) as DbItemClaimRow[]) {
+    const list = claimsByItemId.get(row.bill_item_id) ?? [];
+    list.push({
+      id: row.id,
+      billItemId: row.bill_item_id,
+      participantId: row.participant_id,
+      shareCount: toSafeInt(row.share_count, "item_claims.share_count"),
+      createdAt: row.created_at,
+    });
+    claimsByItemId.set(row.bill_item_id, list);
+  }
+
+  const itemsByBillId = new Map<string, BillItemRecord[]>();
+  for (const row of (billItemsRes.data ?? []) as DbBillItemRow[]) {
+    const list = itemsByBillId.get(row.bill_id) ?? [];
+    list.push({
+      id: row.id,
+      billId: row.bill_id,
+      name: row.name,
+      quantity: toSafeInt(row.quantity, "bill_items.quantity"),
+      unitPrice: toSafeInt(row.unit_price, "bill_items.unit_price"),
+      totalPrice: toSafeInt(row.total_price, "bill_items.total_price"),
+      sortOrder: toSafeInt(row.sort_order, "bill_items.sort_order"),
+      claims: claimsByItemId.get(row.id) ?? [],
+    });
+    itemsByBillId.set(row.bill_id, list);
+  }
+
+  const bills: BillRecord[] = ((billsRes.data ?? []) as DbBillRow[]).map((row) => ({
+    id: row.id,
+    roomId: row.room_id,
+    paidByParticipantId: row.paid_by_participant_id,
+    title: row.title,
+    hasReceiptImage: Boolean(row.receipt_image_path && row.receipt_image_path.trim().length > 0),
+    subtotal: toSafeInt(row.subtotal, "bills.subtotal"),
+    taxAmount: toSafeInt(row.tax_amount, "bills.tax_amount"),
+    serviceCharge: toSafeInt(row.service_charge, "bills.service_charge"),
+    discountAmount: toSafeInt(row.discount_amount, "bills.discount_amount"),
+    roundingAdjustment: toSafeInt(row.rounding_adjustment, "bills.rounding_adjustment"),
+    grandTotal: toSafeInt(row.grand_total, "bills.grand_total"),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    items: itemsByBillId.get(row.id) ?? [],
+  }));
+
+  const settlements: SettlementRecord[] = ((settlementsRes.data ?? []) as DbSettlementRow[]).map(
+    (row) => ({
+      id: row.id,
+      roomId: row.room_id,
+      fromParticipantId: row.from_participant_id,
+      toParticipantId: row.to_participant_id,
+      amount: toSafeInt(row.amount, "settlements.amount"),
+      isPaid: row.is_paid,
+      paidAt: row.paid_at,
+      updatedAt: row.updated_at,
+    }),
+  );
+
+  return {
+    room,
+    participants,
+    bills,
+    settlements,
+  };
+}
+
+/**
+ * Guard anti-IDOR: memastikan participantId benar-benar milik roomId aktif.
+ */
+export async function assertParticipantInRoom(
+  roomId: string,
+  participantId: string,
+): Promise<boolean> {
+  const supabase = getSupabaseAdmin();
+  const { data, error } = await supabase
+    .from("participants")
+    .select("id")
+    .eq("id", participantId)
+    .eq("room_id", roomId)
+    .maybeSingle();
+
+  if (error) {
+    throw new Error(`Gagal memverifikasi peserta: ${error.message}`);
+  }
+  return Boolean(data);
+}
+
+/**
+ * Guard anti-IDOR: memastikan billId benar-benar milik roomId aktif.
+ */
+export async function assertBillInRoom(roomId: string, billId: string): Promise<boolean> {
+  const supabase = getSupabaseAdmin();
+  const { data, error } = await supabase
+    .from("bills")
+    .select("id")
+    .eq("id", billId)
+    .eq("room_id", roomId)
+    .maybeSingle();
+
+  if (error) {
+    throw new Error(`Gagal memverifikasi struk: ${error.message}`);
+  }
+  return Boolean(data);
+}
+
+/**
+ * Guard anti-IDOR: memastikan billItemId benar-benar milik roomId aktif.
+ */
+export async function assertBillItemInRoom(roomId: string, billItemId: string): Promise<boolean> {
+  const supabase = getSupabaseAdmin();
+  const { data, error } = await supabase
+    .from("bill_items")
+    .select("id")
+    .eq("id", billItemId)
+    .eq("room_id", roomId)
+    .maybeSingle();
+
+  if (error) {
+    throw new Error(`Gagal memverifikasi item struk: ${error.message}`);
+  }
+  return Boolean(data);
+}

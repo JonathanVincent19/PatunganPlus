@@ -1,0 +1,809 @@
+"use client";
+
+import * as React from "react";
+import { useRouter } from "next/navigation";
+import {
+  AlertTriangle,
+  Camera,
+  ChevronDown,
+  ChevronUp,
+  ImageIcon,
+  Loader2,
+  Plus,
+  Trash2,
+} from "lucide-react";
+import { saveBillAction } from "@/actions/bill";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { RupiahText } from "@/components/ui/rupiah-text";
+import { formatRupiah } from "@/lib/formatters/currency";
+import type { BillRecord, ParticipantRecord } from "@/lib/supabase/types";
+import { computeBillTotals } from "@/lib/validators/bill";
+import type { OcrDraftBill, OcrValidationSummary } from "@/lib/validators/ocr";
+
+interface DraftBillItem {
+  localKey: string;
+  id?: string;
+  name: string;
+  quantity: number;
+  quantityInput: string;
+  unitPrice: number;
+  totalPrice: number;
+  isTotalOverridden: boolean;
+  editingManualTotal: boolean;
+}
+
+interface BillEditorFormProps {
+  roomSlug: string;
+  participants: ParticipantRecord[];
+  initialBill?: BillRecord | null;
+  ocrDraft?: OcrDraftBill | null;
+  ocrValidation?: OcrValidationSummary | null;
+  pendingReceiptFile?: File | null;
+  onRescanRequest?: () => void;
+  onViewExistingReceipt?: () => void;
+  loadingExistingReceipt?: boolean;
+  getSenderClientId?: () => string | undefined;
+  onSuccess: () => void;
+  onCancel: () => void;
+}
+
+function parseNonNegativeInt(raw: string): number {
+  const digits = raw.replace(/[^\d]/g, "");
+  if (!digits) return 0;
+  const parsed = Number.parseInt(digits, 10);
+  return Number.isSafeInteger(parsed) ? parsed : 0;
+}
+
+function sanitizeQuantityInput(raw: string): string {
+  const digits = raw.replace(/[^\d]/g, "").slice(0, 3);
+  if (!digits) return "";
+  const parsed = Number.parseInt(digits, 10);
+  if (!Number.isSafeInteger(parsed)) return "";
+  if (parsed > 999) return "999";
+  return digits;
+}
+
+function parseSignedInt(raw: string): number {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed === "-") return 0;
+  const isNeg = trimmed.startsWith("-");
+  const digits = trimmed.replace(/[^\d]/g, "");
+  if (!digits) return 0;
+  const parsed = Number.parseInt(digits, 10);
+  if (!Number.isSafeInteger(parsed)) return 0;
+  return isNeg ? -parsed : parsed;
+}
+
+function createEmptyItem(index: number): DraftBillItem {
+  return {
+    localKey: `item-${index}-${Math.random().toString(36).slice(2, 7)}`,
+    name: "",
+    quantity: 1,
+    quantityInput: "1",
+    unitPrice: 0,
+    totalPrice: 0,
+    isTotalOverridden: false,
+    editingManualTotal: false,
+  };
+}
+
+export function BillEditorForm({
+  roomSlug,
+  participants,
+  initialBill,
+  ocrDraft,
+  ocrValidation,
+  pendingReceiptFile,
+  onRescanRequest,
+  onViewExistingReceipt,
+  loadingExistingReceipt,
+  getSenderClientId,
+  onSuccess,
+  onCancel,
+}: BillEditorFormProps) {
+  const router = useRouter();
+  const isEditMode = Boolean(initialBill);
+
+  const [title, setTitle] = React.useState(
+    initialBill?.title ?? ocrDraft?.merchantName ?? "",
+  );
+  const [paidByParticipantId, setPaidByParticipantId] = React.useState(
+    initialBill?.paidByParticipantId ?? participants[0]?.id ?? "",
+  );
+  const [items, setItems] = React.useState<DraftBillItem[]>(() => {
+    if (initialBill && initialBill.items.length > 0) {
+      return initialBill.items.map((item, idx) => {
+        const isMismatch = item.quantity * item.unitPrice !== item.totalPrice;
+        return {
+          localKey: item.id || `existing-${idx}`,
+          id: item.id,
+          name: item.name,
+          quantity: item.quantity,
+          quantityInput: String(item.quantity),
+          unitPrice: item.unitPrice,
+          totalPrice: item.totalPrice,
+          isTotalOverridden: isMismatch,
+          editingManualTotal: isMismatch,
+        };
+      });
+    }
+    if (ocrDraft && ocrDraft.items.length > 0) {
+      return ocrDraft.items.map((item, idx) => {
+        const isMismatch = item.quantity * item.unitPrice !== item.totalPrice;
+        return {
+          localKey: `ocr-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+          name: item.name,
+          quantity: item.quantity,
+          quantityInput: String(item.quantity),
+          unitPrice: item.unitPrice,
+          totalPrice: item.totalPrice,
+          isTotalOverridden: isMismatch,
+          editingManualTotal: isMismatch,
+        };
+      });
+    }
+    return [createEmptyItem(1)];
+  });
+
+  const [taxAmount, setTaxAmount] = React.useState(
+    initialBill?.taxAmount ?? ocrDraft?.taxAmount ?? 0,
+  );
+  const [serviceCharge, setServiceCharge] = React.useState(
+    initialBill?.serviceCharge ?? ocrDraft?.serviceCharge ?? 0,
+  );
+  const [discountAmount, setDiscountAmount] = React.useState(
+    initialBill?.discountAmount ?? ocrDraft?.discountAmount ?? 0,
+  );
+  const [roundingInput, setRoundingInput] = React.useState(() => {
+    const initialRounding = initialBill?.roundingAdjustment ?? ocrDraft?.roundingAdjustment ?? 0;
+    return initialRounding === 0 ? "" : String(initialRounding);
+  });
+
+  const [showReceiptPreview, setShowReceiptPreview] = React.useState(false);
+  const [localReceiptUrl, setLocalReceiptUrl] = React.useState<string | null>(null);
+  const [isPending, setIsPending] = React.useState(false);
+  const [errorMessage, setErrorMessage] = React.useState<string | null>(null);
+
+  React.useEffect(() => {
+    if (!pendingReceiptFile) {
+      setLocalReceiptUrl(null);
+      return;
+    }
+    const url = URL.createObjectURL(pendingReceiptFile);
+    setLocalReceiptUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [pendingReceiptFile]);
+
+  const roundingAdjustment = parseSignedInt(roundingInput);
+  const totals = computeBillTotals({
+    items,
+    taxAmount,
+    serviceCharge,
+    discountAmount,
+    roundingAdjustment,
+  });
+
+  const isDiscountExceeded = discountAmount > totals.maxAllowedDiscount;
+  const isGrandTotalNegative = totals.grandTotal < 0;
+
+  const handleAddItem = () => {
+    setItems((prev) => [...prev, createEmptyItem(prev.length + 1)]);
+  };
+
+  const handleRemoveItem = (localKey: string) => {
+    if (items.length <= 1) return;
+    setItems((prev) => prev.filter((item) => item.localKey !== localKey));
+  };
+
+  const handleItemChange = (localKey: string, patch: Partial<DraftBillItem>) => {
+    setItems((prev) =>
+      prev.map((item) => {
+        if (item.localKey !== localKey) return item;
+        const updated = { ...item, ...patch };
+        if (patch.unitPrice !== undefined) {
+          updated.isTotalOverridden = false;
+          updated.editingManualTotal = false;
+          updated.totalPrice = updated.quantity * updated.unitPrice;
+        } else if (!updated.isTotalOverridden && patch.quantity !== undefined) {
+          updated.totalPrice = updated.quantity * updated.unitPrice;
+        }
+        return updated;
+      }),
+    );
+  };
+
+  const handleQuantityInputChange = (localKey: string, raw: string) => {
+    const sanitized = sanitizeQuantityInput(raw);
+    const parsed = sanitized ? Number.parseInt(sanitized, 10) : 0;
+
+    setItems((prev) =>
+      prev.map((item) => {
+        if (item.localKey !== localKey) return item;
+        if (!sanitized || !Number.isSafeInteger(parsed) || parsed < 1) {
+          return {
+            ...item,
+            quantityInput: sanitized,
+            quantity: 1,
+          };
+        }
+        const safeQty = Math.min(parsed, 999);
+        return {
+          ...item,
+          quantityInput: String(safeQty),
+          quantity: safeQty,
+          totalPrice: item.isTotalOverridden ? item.totalPrice : safeQty * item.unitPrice,
+        };
+      }),
+    );
+  };
+
+  const handleQuantityBlur = (localKey: string) => {
+    setItems((prev) =>
+      prev.map((item) => {
+        if (item.localKey !== localKey) return item;
+        const parsed = item.quantityInput.trim()
+          ? Number.parseInt(item.quantityInput.trim(), 10)
+          : 0;
+        if (Number.isSafeInteger(parsed) && parsed >= 1) {
+          return item;
+        }
+        return {
+          ...item,
+          quantityInput: "1",
+          quantity: 1,
+          totalPrice: item.isTotalOverridden ? item.totalPrice : item.unitPrice,
+        };
+      }),
+    );
+  };
+
+  const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setErrorMessage(null);
+
+    const cleanedTitle = title.trim();
+    if (!cleanedTitle) {
+      setErrorMessage("Judul struk wajib diisi.");
+      return;
+    }
+
+    if (!paidByParticipantId) {
+      setErrorMessage("Pilih siapa yang membayar struk ini.");
+      return;
+    }
+
+    const cleanedItems = items
+      .map((item) => ({
+        id: item.id,
+        name: item.name.trim(),
+        quantity: item.quantity,
+        unitPrice: item.unitPrice,
+        totalPrice: item.totalPrice,
+      }))
+      .filter((item) => item.name.length > 0);
+
+    if (cleanedItems.length === 0) {
+      setErrorMessage("Minimal isi 1 nama menu/item pada struk.");
+      return;
+    }
+
+    if (isDiscountExceeded) {
+      setErrorMessage(
+        `Diskon melebihi batas maksimal ${formatRupiah(totals.maxAllowedDiscount)}.`,
+      );
+      return;
+    }
+
+    if (isGrandTotalNegative) {
+      setErrorMessage("Grand total struk tidak boleh bernilai negatif.");
+      return;
+    }
+
+    setIsPending(true);
+    try {
+      let uploadedReceiptPath: string | null = null;
+      if (pendingReceiptFile) {
+        const uploadForm = new FormData();
+        uploadForm.append("image", pendingReceiptFile);
+
+        const uploadResponse = await fetch(`/api/rooms/${roomSlug}/receipts`, {
+          method: "POST",
+          body: uploadForm,
+        });
+        const uploadPayload = (await uploadResponse.json()) as
+          | { ok: true; data: { path: string } }
+          | { ok: false; error: string };
+
+        if (!uploadResponse.ok || !uploadPayload.ok) {
+          setErrorMessage(
+            !uploadPayload.ok
+              ? uploadPayload.error
+              : "Gagal mengunggah foto struk. Coba simpan ulang.",
+          );
+          setIsPending(false);
+          return;
+        }
+        uploadedReceiptPath = uploadPayload.data.path;
+      }
+
+      const result = await saveBillAction({
+        roomSlug,
+        billId: initialBill?.id,
+        paidByParticipantId,
+        title: cleanedTitle,
+        receiptImagePath: uploadedReceiptPath,
+        taxAmount,
+        serviceCharge,
+        discountAmount,
+        roundingAdjustment,
+        items: cleanedItems,
+        senderClientId: getSenderClientId?.(),
+      });
+
+      if (!result.ok) {
+        setErrorMessage(result.error);
+        setIsPending(false);
+        return;
+      }
+
+      setIsPending(false);
+      router.refresh();
+      onSuccess();
+    } catch {
+      setErrorMessage("Gagal menyimpan struk. Silakan coba lagi.");
+      setIsPending(false);
+    }
+  };
+
+  const hasOcrWarnings = Boolean(
+    ocrValidation &&
+      (ocrValidation.hasSubtotalMismatch ||
+        ocrValidation.hasGrandTotalMismatch ||
+        ocrValidation.confidence !== "high" ||
+        ocrValidation.warnings.length > 0),
+  );
+
+  return (
+    <form onSubmit={handleSubmit} className="space-y-4">
+      {ocrValidation ? (
+        <div className="space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface-inset)] px-3 py-2 text-xs">
+            <span className="font-medium text-[var(--foreground)]">
+              Hasil scan AI · Keyakinan{" "}
+              <span className="font-semibold">
+                {ocrValidation.confidence === "high"
+                  ? "tinggi"
+                  : ocrValidation.confidence === "medium"
+                    ? "sedang"
+                    : "rendah"}
+              </span>
+            </span>
+            <div className="flex items-center gap-2">
+              {localReceiptUrl ? (
+                <button
+                  type="button"
+                  onClick={() => setShowReceiptPreview((prev) => !prev)}
+                  className="inline-flex cursor-pointer items-center gap-1 font-medium text-[var(--primary)] hover:underline"
+                >
+                  <ImageIcon className="h-3.5 w-3.5" strokeWidth={1.5} />
+                  {showReceiptPreview ? "Tutup foto" : "Cek foto"}
+                  {showReceiptPreview ? (
+                    <ChevronUp className="h-3.5 w-3.5" strokeWidth={1.5} />
+                  ) : (
+                    <ChevronDown className="h-3.5 w-3.5" strokeWidth={1.5} />
+                  )}
+                </button>
+              ) : null}
+              {onRescanRequest ? (
+                <button
+                  type="button"
+                  onClick={onRescanRequest}
+                  disabled={isPending}
+                  className="inline-flex cursor-pointer items-center gap-1 font-medium text-[var(--ink-secondary)] hover:text-[var(--foreground)]"
+                >
+                  <Camera className="h-3.5 w-3.5" strokeWidth={1.5} />
+                  Scan ulang
+                </button>
+              ) : null}
+            </div>
+          </div>
+
+          {showReceiptPreview && localReceiptUrl ? (
+            <div className="overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--card)] p-2">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={localReceiptUrl}
+                alt="Foto struk yang dipindai"
+                className="mx-auto max-h-60 w-full object-contain"
+              />
+            </div>
+          ) : null}
+
+          {hasOcrWarnings ? (
+            <div
+              role="alert"
+              className="space-y-1.5 rounded-xl border border-[var(--warning-border)] bg-[var(--warning-soft)] p-3.5 text-xs text-[var(--warning)]"
+            >
+              <div className="flex items-start gap-2 font-semibold">
+                <AlertTriangle
+                  className="mt-0.5 h-4 w-4 shrink-0 text-[var(--warning-accent)]"
+                  strokeWidth={1.5}
+                />
+                <span>Periksa angka struk sebelum menyimpan</span>
+              </div>
+
+              {ocrValidation.hasSubtotalMismatch && ocrValidation.receiptSubtotal !== null ? (
+                <p className="font-mono-num pl-6 text-[11px]">
+                  Selisih subtotal: item {formatRupiah(ocrValidation.computedItemsSubtotal)} vs
+                  struk {formatRupiah(ocrValidation.receiptSubtotal)} (
+                  {ocrValidation.subtotalDelta > 0 ? "+" : ""}
+                  {formatRupiah(ocrValidation.subtotalDelta)})
+                </p>
+              ) : null}
+
+              {ocrValidation.hasGrandTotalMismatch && ocrValidation.receiptGrandTotal !== null ? (
+                <p className="font-mono-num pl-6 text-[11px]">
+                  Selisih grand total: terhitung {formatRupiah(ocrValidation.computedGrandTotal)} vs
+                  struk {formatRupiah(ocrValidation.receiptGrandTotal)} (
+                  {ocrValidation.grandTotalDelta > 0 ? "+" : ""}
+                  {formatRupiah(ocrValidation.grandTotalDelta)})
+                </p>
+              ) : null}
+
+              {ocrValidation.warnings.length > 0 ? (
+                <ul className="list-disc space-y-1 pl-9 leading-relaxed">
+                  {ocrValidation.warnings.map((warning, idx) => (
+                    <li key={`${idx}-${warning.slice(0, 12)}`}>{warning}</li>
+                  ))}
+                </ul>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {isEditMode && initialBill?.hasReceiptImage && onViewExistingReceipt ? (
+        <div className="flex items-center justify-between rounded-xl border border-[var(--border)] bg-[var(--surface-inset)] px-3 py-2 text-xs">
+          <span className="text-[var(--ink-secondary)]">Struk ini memiliki lampiran foto asli</span>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={onViewExistingReceipt}
+            disabled={loadingExistingReceipt}
+          >
+            {loadingExistingReceipt ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.5} />
+            ) : (
+              <ImageIcon className="h-3.5 w-3.5" strokeWidth={1.5} />
+            )}
+            Lihat foto struk
+          </Button>
+        </div>
+      ) : null}
+      <div className="space-y-1.5">
+        <Label htmlFor="bill-title">Nama tempat / struk</Label>
+        <Input
+          id="bill-title"
+          placeholder="Contoh: Bakmi GM / Kopi Kenangan"
+          value={title}
+          onChange={(e) => setTitle(e.target.value)}
+          maxLength={80}
+          required
+          disabled={isPending}
+        />
+      </div>
+
+      <div className="space-y-1.5">
+        <Label htmlFor="bill-payer">Dibayar oleh</Label>
+        <select
+          id="bill-payer"
+          value={paidByParticipantId}
+          onChange={(e) => setPaidByParticipantId(e.target.value)}
+          disabled={isPending}
+          className="flex min-h-11 w-full cursor-pointer rounded-[10px] border border-[var(--border-strong)] bg-[var(--card)] px-3.5 py-2 text-base text-[var(--foreground)] transition-[border-color,box-shadow] duration-150 ease-out focus-visible:border-[var(--primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]/25 sm:text-sm"
+        >
+          {participants.map((participant) => (
+            <option key={participant.id} value={participant.id}>
+              {participant.name}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      <div className="space-y-2.5">
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <Label>Daftar item ({items.length})</Label>
+            <p className="mt-0.5 text-xs leading-relaxed text-[var(--ink-muted)]">
+              {isEditMode
+                ? "Mengedit item lama tetap menjaga pilihan peserta yang sudah ada."
+                : "Isi nama menu, jumlah, dan harga satuan — total otomatis terhitung."}
+            </p>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={handleAddItem}
+            disabled={isPending}
+          >
+            <Plus className="h-4 w-4" strokeWidth={1.5} />
+            Item
+          </Button>
+        </div>
+
+        <div className="space-y-2.5">
+          {items.map((item, idx) => (
+            <div
+              key={item.localKey}
+              className="space-y-2.5 rounded-xl border border-[var(--border)] bg-[var(--surface-inset)] p-3"
+            >
+              <div className="flex items-center gap-2">
+                <Input
+                  aria-label={`Nama item ${idx + 1}`}
+                  placeholder={`Nama menu ${idx + 1}`}
+                  value={item.name}
+                  onChange={(e) => handleItemChange(item.localKey, { name: e.target.value })}
+                  maxLength={120}
+                  required
+                  disabled={isPending}
+                />
+                {items.length > 1 ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="icon"
+                    aria-label={`Hapus item ${idx + 1}`}
+                    onClick={() => handleRemoveItem(item.localKey)}
+                    disabled={isPending}
+                  >
+                    <Trash2 className="h-4 w-4 text-[var(--owe)]" strokeWidth={1.5} />
+                  </Button>
+                ) : null}
+              </div>
+
+              <div className="grid grid-cols-[80px_1fr] gap-2">
+                <div>
+                  <Label htmlFor={`item-qty-${item.localKey}`} className="mb-1 text-xs">
+                    Jumlah
+                  </Label>
+                  <Input
+                    id={`item-qty-${item.localKey}`}
+                    inputMode="numeric"
+                    aria-label={`Jumlah item ${idx + 1}`}
+                    placeholder="1"
+                    value={item.quantityInput}
+                    onChange={(e) => handleQuantityInputChange(item.localKey, e.target.value)}
+                    onBlur={() => handleQuantityBlur(item.localKey)}
+                    className="font-mono-num text-center"
+                    disabled={isPending}
+                  />
+                </div>
+                <div>
+                  <Label htmlFor={`item-unit-${item.localKey}`} className="mb-1 text-xs">
+                    Harga satuan (Rp)
+                  </Label>
+                  <Input
+                    id={`item-unit-${item.localKey}`}
+                    inputMode="numeric"
+                    aria-label={`Harga satuan item ${idx + 1}`}
+                    value={item.unitPrice === 0 ? "" : String(item.unitPrice)}
+                    placeholder="0"
+                    onChange={(e) =>
+                      handleItemChange(item.localKey, {
+                        unitPrice: parseNonNegativeInt(e.target.value),
+                      })
+                    }
+                    className="font-mono-num"
+                    disabled={isPending}
+                  />
+                </div>
+              </div>
+
+              {item.editingManualTotal ? (
+                <div className="space-y-1.5 border-t border-dashed border-[var(--border)] pt-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <Label htmlFor={`item-total-${item.localKey}`} className="text-xs">
+                      Total harga (paket/khusus)
+                    </Label>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleItemChange(item.localKey, {
+                          editingManualTotal: false,
+                          isTotalOverridden: false,
+                          totalPrice: item.quantity * item.unitPrice,
+                        })
+                      }
+                      className="-my-2 inline-flex min-h-11 cursor-pointer items-center px-1.5 text-xs font-medium text-[#047857] hover:underline"
+                    >
+                      Hitung otomatis
+                    </button>
+                  </div>
+                  <Input
+                    id={`item-total-${item.localKey}`}
+                    inputMode="numeric"
+                    aria-label={`Total harga item ${idx + 1}`}
+                    value={item.totalPrice === 0 ? "" : String(item.totalPrice)}
+                    placeholder="0"
+                    onChange={(e) =>
+                      handleItemChange(item.localKey, {
+                        totalPrice: parseNonNegativeInt(e.target.value),
+                        isTotalOverridden: true,
+                      })
+                    }
+                    className="font-mono-num font-semibold"
+                    disabled={isPending}
+                  />
+                </div>
+              ) : (
+                <div className="flex items-center justify-between gap-2 border-t border-dashed border-[var(--border)] pt-2">
+                  <span className="inline-flex items-baseline text-sm text-[var(--ink-secondary)]">
+                    Total
+                    <RupiahText
+                      amount={item.totalPrice}
+                      className="ml-1.5 text-base font-semibold text-[var(--foreground)]"
+                    />
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleItemChange(item.localKey, {
+                        editingManualTotal: true,
+                        isTotalOverridden: true,
+                      })
+                    }
+                    className="-my-2 inline-flex min-h-11 cursor-pointer items-center px-1.5 text-xs font-medium text-[var(--ink-muted)] hover:text-[#047857]"
+                  >
+                    Ubah total
+                  </button>
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      </div>
+
+      <div className="grid grid-cols-2 gap-2.5">
+        <div className="space-y-1">
+          <Label htmlFor="bill-tax">Pajak / PB1 (Rp)</Label>
+          <Input
+            id="bill-tax"
+            inputMode="numeric"
+            value={taxAmount === 0 ? "" : String(taxAmount)}
+            placeholder="0"
+            onChange={(e) => setTaxAmount(parseNonNegativeInt(e.target.value))}
+            className="font-mono-num"
+            disabled={isPending}
+          />
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor="bill-service">Service charge (Rp)</Label>
+          <Input
+            id="bill-service"
+            inputMode="numeric"
+            value={serviceCharge === 0 ? "" : String(serviceCharge)}
+            placeholder="0"
+            onChange={(e) => setServiceCharge(parseNonNegativeInt(e.target.value))}
+            className="font-mono-num"
+            disabled={isPending}
+          />
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor="bill-discount">Diskon / promo (Rp)</Label>
+          <Input
+            id="bill-discount"
+            inputMode="numeric"
+            value={discountAmount === 0 ? "" : String(discountAmount)}
+            placeholder="0"
+            onChange={(e) => setDiscountAmount(parseNonNegativeInt(e.target.value))}
+            className="font-mono-num"
+            disabled={isPending}
+          />
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor="bill-rounding">Pembulatan POS (+/-)</Label>
+          <Input
+            id="bill-rounding"
+            inputMode="text"
+            value={roundingInput}
+            placeholder="0 atau -3"
+            onChange={(e) => setRoundingInput(e.target.value)}
+            className="font-mono-num"
+            disabled={isPending}
+          />
+        </div>
+      </div>
+
+      {isDiscountExceeded ? (
+        <div
+          role="alert"
+          className="flex items-start justify-between gap-2 rounded-xl border border-[var(--warning-border)] bg-[var(--warning-soft)] px-3.5 py-2.5 text-xs text-[var(--warning)]"
+        >
+          <div className="flex items-start gap-2">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" strokeWidth={1.5} />
+            <span>
+              Diskon maksimal adalah{" "}
+              <strong className="font-mono-num">{formatRupiah(totals.maxAllowedDiscount)}</strong>.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setDiscountAmount(totals.maxAllowedDiscount)}
+            className="shrink-0 cursor-pointer font-semibold underline"
+          >
+            Sesuaikan
+          </button>
+        </div>
+      ) : null}
+
+      <div className="space-y-1.5 rounded-xl border border-[var(--border)] bg-[var(--surface-inset)] p-3.5 text-xs">
+        <div className="flex justify-between text-[var(--ink-secondary)]">
+          <span>Subtotal item</span>
+          <span className="font-mono-num">{formatRupiah(totals.subtotal)}</span>
+        </div>
+        <div className="flex justify-between text-[var(--ink-secondary)]">
+          <span>Pajak + Service</span>
+          <span className="font-mono-num">{formatRupiah(taxAmount + serviceCharge)}</span>
+        </div>
+        {discountAmount > 0 ? (
+          <div className="flex justify-between text-[var(--primary)]">
+            <span>Diskon</span>
+            <span className="font-mono-num">-{formatRupiah(discountAmount)}</span>
+          </div>
+        ) : null}
+        {roundingAdjustment !== 0 ? (
+          <div className="flex justify-between text-[var(--ink-secondary)]">
+            <span>Pembulatan</span>
+            <span className="font-mono-num">{formatRupiah(roundingAdjustment)}</span>
+          </div>
+        ) : null}
+        <div className="receipt-divider my-1.5" />
+        <div className="flex justify-between text-sm font-semibold text-[var(--foreground)]">
+          <span>Grand total</span>
+          <span className="font-mono-num">{formatRupiah(totals.grandTotal)}</span>
+        </div>
+      </div>
+
+      {errorMessage ? (
+        <div
+          role="alert"
+          className="rounded-[10px] border border-red-200 bg-[var(--owe-soft)] px-3.5 py-2.5 text-xs font-medium text-[var(--owe)]"
+        >
+          {errorMessage}
+        </div>
+      ) : null}
+
+      <div className="flex gap-2 pt-1">
+        <Button
+          type="button"
+          variant="outline"
+          className="flex-1"
+          onClick={onCancel}
+          disabled={isPending}
+        >
+          Batal
+        </Button>
+        <Button
+          type="submit"
+          className="flex-1"
+          disabled={isPending || isDiscountExceeded || isGrandTotalNegative}
+        >
+          {isPending ? (
+            <>
+              <Loader2 className="h-4 w-4 animate-spin" strokeWidth={1.5} />
+              Menyimpan...
+            </>
+          ) : isEditMode ? (
+            "Simpan perubahan"
+          ) : (
+            "Simpan struk"
+          )}
+        </Button>
+      </div>
+    </form>
+  );
+}

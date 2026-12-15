@@ -1,0 +1,249 @@
+import { allocateProportional } from "./allocate";
+import {
+  assertNonNegativeInteger,
+  assertPositiveInteger,
+  assertSafeInteger,
+  FinancialEngineError,
+} from "./errors";
+import {
+  UNCLAIMED_BUCKET_ID,
+  type BillSplitResult,
+  type EngineBill,
+  type ParticipantBillBreakdown,
+  type Rupiah,
+  type WeightedEntry,
+} from "./types";
+
+function buildWeightedEntries(
+  keys: readonly string[],
+  values: Record<string, Rupiah>,
+): WeightedEntry[] {
+  const entries: WeightedEntry[] = [];
+  for (const key of keys) {
+    const weight = values[key] ?? 0;
+    if (weight > 0) {
+      entries.push({ id: key, weight });
+    }
+  }
+  return entries;
+}
+
+function allocateOrZero(
+  amount: Rupiah,
+  primaryWeights: readonly WeightedEntry[],
+  fallbackWeights: readonly WeightedEntry[],
+): Record<string, Rupiah> {
+  if (amount === 0) {
+    return {};
+  }
+  if (primaryWeights.length > 0) {
+    return allocateProportional(amount, primaryWeights);
+  }
+  if (fallbackWeights.length > 0) {
+    return allocateProportional(amount, fallbackWeights);
+  }
+  return { [UNCLAIMED_BUCKET_ID]: amount };
+}
+
+/**
+ * Menghitung pembagian tagihan 1 struk secara proporsional per peserta menggunakan
+ * integer-only Largest Remainder Method dan virtual bucket `__UNCLAIMED__`.
+ *
+ * Invariant: `sum(participantBreakdowns[id].total) + unclaimedTotal === bill.grandTotal`.
+ */
+export function calculateBillSplit(
+  bill: EngineBill,
+  participantIds: readonly string[],
+): BillSplitResult {
+  const uniqueParticipantIds: string[] = [];
+  const participantSet = new Set<string>();
+  for (const pid of participantIds) {
+    if (participantSet.has(pid)) {
+      throw new FinancialEngineError("DUPLICATE_ID", `ID peserta duplikat: ${pid}`);
+    }
+    participantSet.add(pid);
+    uniqueParticipantIds.push(pid);
+  }
+
+  if (!participantSet.has(bill.paidByParticipantId)) {
+    throw new FinancialEngineError(
+      "UNKNOWN_PARTICIPANT",
+      `Pembayar struk (${bill.paidByParticipantId}) tidak terdaftar di Room.`,
+    );
+  }
+
+  const subtotal = assertNonNegativeInteger(bill.subtotal, "bill.subtotal");
+  const taxAmount = assertNonNegativeInteger(bill.taxAmount, "bill.taxAmount");
+  const serviceCharge = assertNonNegativeInteger(bill.serviceCharge, "bill.serviceCharge");
+  const discountAmount = assertNonNegativeInteger(bill.discountAmount, "bill.discountAmount");
+  const roundingAdjustment = assertSafeInteger(
+    bill.roundingAdjustment,
+    "bill.roundingAdjustment",
+  );
+  const grandTotal = assertNonNegativeInteger(bill.grandTotal, "bill.grandTotal");
+
+  const maxAllowedDiscount = subtotal + taxAmount + serviceCharge;
+  if (discountAmount > maxAllowedDiscount) {
+    throw new FinancialEngineError(
+      "DISCOUNT_EXCEEDS_TOTAL",
+      `Diskon (${discountAmount}) tidak boleh melebihi subtotal + pajak + service (${maxAllowedDiscount}).`,
+    );
+  }
+
+  const expectedGrandTotal =
+    subtotal + taxAmount + serviceCharge - discountAmount + roundingAdjustment;
+  if (expectedGrandTotal !== grandTotal) {
+    throw new FinancialEngineError(
+      "GRAND_TOTAL_MISMATCH",
+      `Grand total struk (${grandTotal}) tidak cocok dengan rumus (${expectedGrandTotal}).`,
+    );
+  }
+
+  const itemsSubtotalByKey: Record<string, Rupiah> = {
+    [UNCLAIMED_BUCKET_ID]: 0,
+  };
+  const claimWeightFallback: Record<string, number> = {
+    [UNCLAIMED_BUCKET_ID]: 0,
+  };
+
+  for (const pid of uniqueParticipantIds) {
+    itemsSubtotalByKey[pid] = 0;
+    claimWeightFallback[pid] = 0;
+  }
+
+  const seenItemIds = new Set<string>();
+  const unclaimedItemIds: string[] = [];
+  let computedItemsSubtotal = 0;
+
+  for (const item of bill.items) {
+    if (seenItemIds.has(item.id)) {
+      throw new FinancialEngineError("DUPLICATE_ID", `ID item duplikat pada struk: ${item.id}`);
+    }
+    seenItemIds.add(item.id);
+
+    assertPositiveInteger(item.quantity, `item(${item.id}).quantity`, "INVALID_QUANTITY");
+    const itemTotalPrice = assertNonNegativeInteger(item.totalPrice, `item(${item.id}).totalPrice`);
+    computedItemsSubtotal += itemTotalPrice;
+
+    if (item.claims.length === 0) {
+      itemsSubtotalByKey[UNCLAIMED_BUCKET_ID] =
+        (itemsSubtotalByKey[UNCLAIMED_BUCKET_ID] ?? 0) + itemTotalPrice;
+      claimWeightFallback[UNCLAIMED_BUCKET_ID] =
+        (claimWeightFallback[UNCLAIMED_BUCKET_ID] ?? 0) + 1;
+      unclaimedItemIds.push(item.id);
+      continue;
+    }
+
+    const seenClaimers = new Set<string>();
+    const claimWeights: WeightedEntry[] = [];
+
+    for (const claim of item.claims) {
+      if (!participantSet.has(claim.participantId)) {
+        throw new FinancialEngineError(
+          "UNKNOWN_PARTICIPANT",
+          `Pengklaim (${claim.participantId}) pada item ${item.id} tidak terdaftar di Room.`,
+        );
+      }
+      if (seenClaimers.has(claim.participantId)) {
+        throw new FinancialEngineError(
+          "DUPLICATE_ID",
+          `Klaim duplikat oleh ${claim.participantId} pada item ${item.id}.`,
+        );
+      }
+      seenClaimers.add(claim.participantId);
+
+      const shareCount = assertPositiveInteger(
+        claim.shareCount,
+        `claim(${item.id}:${claim.participantId}).shareCount`,
+        "INVALID_SHARE_COUNT",
+      );
+      claimWeights.push({ id: claim.participantId, weight: shareCount });
+      claimWeightFallback[claim.participantId] =
+        (claimWeightFallback[claim.participantId] ?? 0) + shareCount;
+    }
+
+    const itemAllocation = allocateProportional(itemTotalPrice, claimWeights);
+    for (const [pid, share] of Object.entries(itemAllocation)) {
+      itemsSubtotalByKey[pid] = (itemsSubtotalByKey[pid] ?? 0) + share;
+    }
+  }
+
+  if (computedItemsSubtotal !== subtotal) {
+    throw new FinancialEngineError(
+      "SUBTOTAL_MISMATCH",
+      `Jumlah harga item (${computedItemsSubtotal}) tidak sama dengan subtotal struk (${subtotal}).`,
+    );
+  }
+
+  const allKeys = [...uniqueParticipantIds, UNCLAIMED_BUCKET_ID];
+  const itemSubtotalWeights = buildWeightedEntries(allKeys, itemsSubtotalByKey);
+  const fallbackWeights = buildWeightedEntries(allKeys, claimWeightFallback);
+
+  const taxAllocation = allocateOrZero(taxAmount, itemSubtotalWeights, fallbackWeights);
+  const serviceAllocation = allocateOrZero(serviceCharge, itemSubtotalWeights, fallbackWeights);
+
+  const grossByKey: Record<string, Rupiah> = {};
+  for (const key of allKeys) {
+    grossByKey[key] =
+      (itemsSubtotalByKey[key] ?? 0) + (taxAllocation[key] ?? 0) + (serviceAllocation[key] ?? 0);
+  }
+  const grossWeights = buildWeightedEntries(allKeys, grossByKey);
+
+  // Alokasikan diskon terhadap grossShare menjamin 0 <= discountShare <= grossShare.
+  const discountAllocation = allocateOrZero(discountAmount, grossWeights, fallbackWeights);
+
+  const afterDiscountByKey: Record<string, Rupiah> = {};
+  for (const key of allKeys) {
+    afterDiscountByKey[key] = (grossByKey[key] ?? 0) - (discountAllocation[key] ?? 0);
+  }
+  const afterDiscountWeights = buildWeightedEntries(allKeys, afterDiscountByKey);
+
+  // Jika pembulatan negatif, alokasi terhadap afterDiscount memastikan total per peserta >= 0.
+  const roundingAllocation =
+    roundingAdjustment < 0
+      ? allocateOrZero(roundingAdjustment, afterDiscountWeights, fallbackWeights)
+      : allocateOrZero(roundingAdjustment, grossWeights, fallbackWeights);
+
+  const participantBreakdowns: Record<string, ParticipantBillBreakdown> = {};
+
+  for (const pid of uniqueParticipantIds) {
+    const pItems = itemsSubtotalByKey[pid] ?? 0;
+    const pTax = taxAllocation[pid] ?? 0;
+    const pService = serviceAllocation[pid] ?? 0;
+    const pDiscount = discountAllocation[pid] ?? 0;
+    const pRounding = roundingAllocation[pid] ?? 0;
+    const rawTotal = pItems + pTax + pService - pDiscount + pRounding;
+
+    participantBreakdowns[pid] = {
+      participantId: pid,
+      itemsSubtotal: pItems,
+      taxShare: pTax,
+      serviceShare: pService,
+      discountShare: pDiscount,
+      roundingShare: pRounding,
+      total: rawTotal === 0 ? 0 : rawTotal,
+    };
+  }
+
+  const unclaimedSubtotal = itemsSubtotalByKey[UNCLAIMED_BUCKET_ID] ?? 0;
+  const unclaimedTax = taxAllocation[UNCLAIMED_BUCKET_ID] ?? 0;
+  const unclaimedService = serviceAllocation[UNCLAIMED_BUCKET_ID] ?? 0;
+  const unclaimedDiscount = discountAllocation[UNCLAIMED_BUCKET_ID] ?? 0;
+  const unclaimedRounding = roundingAllocation[UNCLAIMED_BUCKET_ID] ?? 0;
+  const rawUnclaimedTotal =
+    unclaimedSubtotal + unclaimedTax + unclaimedService - unclaimedDiscount + unclaimedRounding;
+
+  return {
+    billId: bill.id,
+    grandTotal,
+    participantBreakdowns,
+    unclaimedSubtotal,
+    unclaimedTax,
+    unclaimedService,
+    unclaimedDiscount,
+    unclaimedRounding,
+    unclaimedTotal: rawUnclaimedTotal === 0 ? 0 : rawUnclaimedTotal,
+    unclaimedItemIds,
+    isFullyClaimed: unclaimedItemIds.length === 0,
+  };
+}

@@ -1,0 +1,1381 @@
+"use client";
+
+import * as React from "react";
+import { useRouter } from "next/navigation";
+import {
+  AlertCircle,
+  Camera,
+  Check,
+  CheckCircle2,
+  ChevronLeft,
+  ImageIcon,
+  Loader2,
+  Pencil,
+  PenLine,
+  Share2,
+  Trash2,
+} from "lucide-react";
+import { deleteBillAction, getReceiptSignedUrlAction } from "@/actions/bill";
+import { setItemClaimAction } from "@/actions/claim";
+import { toggleSettlementPaidAction } from "@/actions/settlement";
+import { BillEditorForm } from "@/components/bill/bill-editor-form";
+import { ClaimableItemCard } from "@/components/bill/claimable-item-card";
+import {
+  ReceiptUploadSheet,
+  type OcrReadyPayload,
+} from "@/components/bill/receipt-upload-sheet";
+import { UnclaimedWarningBanner } from "@/components/bill/unclaimed-warning-banner";
+import { AvatarBadge } from "@/components/room/avatar-badge";
+import { AvatarStack } from "@/components/room/avatar-stack";
+import { CreateRoomForm } from "@/components/room/create-room-form";
+import { IdentityBar } from "@/components/room/identity-bar";
+import { ParticipantsSheet } from "@/components/room/participants-sheet";
+import { SettlementView } from "@/components/settlement/settlement-view";
+import { Button } from "@/components/ui/button";
+import { RupiahText } from "@/components/ui/rupiah-text";
+import { BottomSheet } from "@/components/ui/sheet";
+import { WhatsAppIcon } from "@/components/ui/whatsapp-icon";
+import { useRoomRealtime } from "@/hooks/use-room-realtime";
+import {
+  calculateRoomBalances,
+  formatWhatsAppSummary,
+  type EngineBill,
+  type SimplifiedTransfer,
+} from "@/lib/engine";
+import type { BillRecord, ParticipantRecord, RoomSnapshot } from "@/lib/supabase/types";
+import { cn } from "@/lib/utils";
+import { applyOptimisticClaim } from "@/lib/utils/optimistic-claims";
+import { applyOptimisticSettlementToggle } from "@/lib/utils/optimistic-settlements";
+
+type RoomTab = "bills" | "participants" | "summary";
+
+function getIdentityStorageKey(roomSlug: string): string {
+  return `patungan_identity:${roomSlug}`;
+}
+
+function toEngineBills(bills: BillRecord[]): EngineBill[] {
+  return bills.map((bill) => ({
+    id: bill.id,
+    title: bill.title,
+    paidByParticipantId: bill.paidByParticipantId,
+    subtotal: bill.subtotal,
+    taxAmount: bill.taxAmount,
+    serviceCharge: bill.serviceCharge,
+    discountAmount: bill.discountAmount,
+    roundingAdjustment: bill.roundingAdjustment,
+    grandTotal: bill.grandTotal,
+    items: bill.items.map((item) => ({
+      id: item.id,
+      name: item.name,
+      quantity: item.quantity,
+      totalPrice: item.totalPrice,
+      claims: item.claims.map((claim) => ({
+        participantId: claim.participantId,
+        shareCount: claim.shareCount,
+      })),
+    })),
+  }));
+}
+
+export function RoomShell({
+  snapshot,
+  demoMode = false,
+}: {
+  snapshot: RoomSnapshot;
+  demoMode?: boolean;
+}) {
+  const router = useRouter();
+  const [roomSnapshot, setRoomSnapshot] = React.useState<RoomSnapshot>(snapshot);
+  const [activeTab, setActiveTab] = React.useState<RoomTab>("bills");
+  const [selectedBillId, setSelectedBillId] = React.useState<string>(
+    snapshot.bills[0]?.id ?? "",
+  );
+  const [activeParticipantId, setActiveParticipantId] = React.useState<string | null>(
+    demoMode ? (snapshot.participants[0]?.id ?? null) : null,
+  );
+  const [identityPickerOpen, setIdentityPickerOpen] = React.useState(false);
+  const [pendingClaimItemId, setPendingClaimItemId] = React.useState<string | null>(null);
+  const [highlightedItemId, setHighlightedItemId] = React.useState<string | null>(null);
+
+  const [demoCreateSheetOpen, setDemoCreateSheetOpen] = React.useState(false);
+  const [demoPromptReason, setDemoPromptReason] = React.useState<string | null>(null);
+
+  const [billSheetOpen, setBillSheetOpen] = React.useState(false);
+  const [billSheetStep, setBillSheetStep] = React.useState<"upload" | "editor">("upload");
+  const [editingBill, setEditingBill] = React.useState<BillRecord | null>(null);
+  const [ocrDraftState, setOcrDraftState] = React.useState<OcrReadyPayload | null>(null);
+  const [confirmDeleteBillId, setConfirmDeleteBillId] = React.useState<string | null>(null);
+  const [deletingBillId, setDeletingBillId] = React.useState<string | null>(null);
+  const [copiedLink, setCopiedLink] = React.useState(false);
+  const [actionError, setActionError] = React.useState<string | null>(null);
+
+  const [receiptModalUrl, setReceiptModalUrl] = React.useState<string | null>(null);
+  const [loadingReceiptUrl, setLoadingReceiptUrl] = React.useState(false);
+
+  React.useEffect(() => {
+    setRoomSnapshot(snapshot);
+  }, [snapshot]);
+
+  const { status: realtimeStatus, getClientId, syncNow } = useRoomRealtime({
+    roomId: roomSnapshot.room.id,
+    roomSlug: roomSnapshot.room.slug,
+    enabled: !demoMode,
+    onSnapshot: React.useCallback((freshSnapshot: RoomSnapshot) => {
+      setRoomSnapshot(freshSnapshot);
+    }, []),
+  });
+
+  // Muat identitas aktif dari localStorage secara aman pasca hydration
+  React.useEffect(() => {
+    try {
+      const savedId = window.localStorage.getItem(
+        getIdentityStorageKey(roomSnapshot.room.slug),
+      );
+      if (savedId && roomSnapshot.participants.some((p) => p.id === savedId)) {
+        setActiveParticipantId(savedId);
+      } else if (!demoMode) {
+        setActiveParticipantId((prev) =>
+          prev && roomSnapshot.participants.some((p) => p.id === prev) ? prev : null,
+        );
+      }
+    } catch {
+      // Abaikan bila localStorage tidak tersedia
+    }
+  }, [roomSnapshot.room.slug, roomSnapshot.participants, demoMode]);
+
+  React.useEffect(() => {
+    if (roomSnapshot.bills.length === 0) {
+      setSelectedBillId("");
+      return;
+    }
+    const stillExists = roomSnapshot.bills.some((b) => b.id === selectedBillId);
+    if (!stillExists) {
+      setSelectedBillId(roomSnapshot.bills[0]?.id ?? "");
+    }
+  }, [roomSnapshot.bills, selectedBillId]);
+
+  const participantMap = React.useMemo(() => {
+    const map = new Map<string, ParticipantRecord>();
+    for (const participant of roomSnapshot.participants) {
+      map.set(participant.id, participant);
+    }
+    return map;
+  }, [roomSnapshot.participants]);
+
+  const activeParticipant = React.useMemo(
+    () => (activeParticipantId ? participantMap.get(activeParticipantId) ?? null : null),
+    [activeParticipantId, participantMap],
+  );
+
+  const activeBill = React.useMemo(
+    () =>
+      roomSnapshot.bills.find((b) => b.id === selectedBillId) ?? roomSnapshot.bills[0] ?? null,
+    [roomSnapshot.bills, selectedBillId],
+  );
+
+  const settlementResult = React.useMemo(
+    () =>
+      calculateRoomBalances(
+        roomSnapshot.participants.map((p) => ({
+          id: p.id,
+          name: p.name,
+          paymentMethod: p.paymentMethod,
+          paymentAccount: p.paymentAccount,
+        })),
+        toEngineBills(roomSnapshot.bills),
+      ),
+    [roomSnapshot.participants, roomSnapshot.bills],
+  );
+
+  const unclaimedSummary = React.useMemo(() => {
+    let count = 0;
+    let firstUnclaimedBillId: string | null = null;
+    let firstUnclaimedItemId: string | null = null;
+
+    for (const bill of roomSnapshot.bills) {
+      for (const item of bill.items) {
+        if (item.claims.length === 0) {
+          count += 1;
+          if (!firstUnclaimedBillId) {
+            firstUnclaimedBillId = bill.id;
+            firstUnclaimedItemId = item.id;
+          }
+        }
+      }
+    }
+
+    return {
+      count,
+      firstUnclaimedBillId,
+      firstUnclaimedItemId,
+    };
+  }, [roomSnapshot.bills]);
+
+  const activeBillSplit = React.useMemo(
+    () =>
+      activeBill
+        ? settlementResult.billResults.find((r) => r.billId === activeBill.id) ?? null
+        : null,
+    [activeBill, settlementResult.billResults],
+  );
+
+  const activeParticipantBalance = React.useMemo(
+    () =>
+      activeParticipant
+        ? settlementResult.participantBalances.find(
+            (b) => b.participantId === activeParticipant.id,
+          ) ?? null
+        : null,
+    [activeParticipant, settlementResult.participantBalances],
+  );
+
+  const persistIdentity = (participantId: string) => {
+    setActiveParticipantId(participantId);
+    try {
+      window.localStorage.setItem(
+        getIdentityStorageKey(roomSnapshot.room.slug),
+        participantId,
+      );
+    } catch {
+      // Abaikan bila localStorage diblokir
+    }
+  };
+
+  const executeClaimMutation = async (
+    billItemId: string,
+    participantId: string,
+    nextShareCount: number,
+  ) => {
+    setActionError(null);
+
+    let previousShareCount = 0;
+    for (const bill of roomSnapshot.bills) {
+      const targetItem = bill.items.find((i) => i.id === billItemId);
+      if (targetItem) {
+        previousShareCount =
+          targetItem.claims.find((c) => c.participantId === participantId)?.shareCount ?? 0;
+        break;
+      }
+    }
+
+    setRoomSnapshot((prev) => ({
+      ...prev,
+      bills: applyOptimisticClaim(prev.bills, {
+        billItemId,
+        participantId,
+        shareCount: nextShareCount,
+      }),
+    }));
+
+    if (demoMode) {
+      return;
+    }
+
+    try {
+      const result = await setItemClaimAction({
+        roomSlug: roomSnapshot.room.slug,
+        billItemId,
+        participantId,
+        shareCount: nextShareCount,
+        senderClientId: getClientId(),
+      });
+
+      if (!result.ok) {
+        setRoomSnapshot((prev) => ({
+          ...prev,
+          bills: applyOptimisticClaim(prev.bills, {
+            billItemId,
+            participantId,
+            shareCount: previousShareCount,
+          }),
+        }));
+        setActionError(result.error);
+      }
+    } catch {
+      setRoomSnapshot((prev) => ({
+        ...prev,
+        bills: applyOptimisticClaim(prev.bills, {
+          billItemId,
+          participantId,
+          shareCount: previousShareCount,
+        }),
+      }));
+      setActionError("Gagal memperbarui klaim item. Periksa koneksi lalu coba lagi.");
+    }
+  };
+
+  const handleSetClaim = (billItemId: string, nextShareCount: number) => {
+    if (!activeParticipant) {
+      setPendingClaimItemId(billItemId);
+      setIdentityPickerOpen(true);
+      return;
+    }
+    void executeClaimMutation(billItemId, activeParticipant.id, nextShareCount);
+  };
+
+  const handleSelectIdentity = (participantId: string) => {
+    persistIdentity(participantId);
+    setIdentityPickerOpen(false);
+    if (pendingClaimItemId) {
+      const targetId = pendingClaimItemId;
+      setPendingClaimItemId(null);
+      void executeClaimMutation(targetId, participantId, 1);
+    }
+  };
+
+  const handleJumpToUnclaimed = (preferredBillId?: string) => {
+    let targetBillId = unclaimedSummary.firstUnclaimedBillId;
+    let targetItemId = unclaimedSummary.firstUnclaimedItemId;
+
+    if (preferredBillId) {
+      const preferredBill = roomSnapshot.bills.find((b) => b.id === preferredBillId);
+      const preferredItem = preferredBill?.items.find((i) => i.claims.length === 0);
+      if (preferredBill && preferredItem) {
+        targetBillId = preferredBill.id;
+        targetItemId = preferredItem.id;
+      }
+    }
+
+    if (!targetBillId || !targetItemId) return;
+
+    setActiveTab("bills");
+    setSelectedBillId(targetBillId);
+    setHighlightedItemId(targetItemId);
+
+    window.setTimeout(() => {
+      document.getElementById(`bill-item-${targetItemId}`)?.scrollIntoView({
+        behavior: "smooth",
+        block: "center",
+      });
+    }, 80);
+
+    window.setTimeout(() => {
+      setHighlightedItemId((current) => (current === targetItemId ? null : current));
+    }, 2200);
+  };
+
+  const handleCopyLink = async () => {
+    try {
+      await navigator.clipboard.writeText(window.location.href);
+      setCopiedLink(true);
+      window.setTimeout(() => setCopiedLink(false), 2000);
+    } catch {
+      setActionError("Gagal menyalin tautan room.");
+    }
+  };
+
+  const [splittingEqually, setSplittingEqually] = React.useState(false);
+  const [togglingTransferKey, setTogglingTransferKey] = React.useState<string | null>(null);
+  const [copiedWhatsApp, setCopiedWhatsApp] = React.useState(false);
+  const [toastMessage, setToastMessage] = React.useState<string | null>(null);
+  const toastTimerRef = React.useRef<number | null>(null);
+
+  const showToast = React.useCallback((message: string) => {
+    setToastMessage(message);
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setToastMessage(null);
+      toastTimerRef.current = null;
+    }, 2600);
+  }, []);
+
+  React.useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleToggleSettlementPaid = async (
+    transfer: SimplifiedTransfer,
+    nextIsPaid: boolean,
+  ) => {
+    if (!demoMode && !activeParticipant) {
+      setIdentityPickerOpen(true);
+      return;
+    }
+
+    const key = `${transfer.fromParticipantId}:${transfer.toParticipantId}`;
+    setActionError(null);
+    const previousSettlements = roomSnapshot.settlements;
+
+    setRoomSnapshot((prev) => ({
+      ...prev,
+      settlements: applyOptimisticSettlementToggle(prev.settlements, {
+        roomId: prev.room.id,
+        fromParticipantId: transfer.fromParticipantId,
+        toParticipantId: transfer.toParticipantId,
+        amount: transfer.amount,
+        isPaid: nextIsPaid,
+      }),
+    }));
+
+    if (demoMode) {
+      showToast(nextIsPaid ? "Ditandai lunas (mode contoh)." : "Status lunas dibatalkan.");
+      return;
+    }
+
+    if (!activeParticipant) {
+      return;
+    }
+
+    setTogglingTransferKey(key);
+    try {
+      const result = await toggleSettlementPaidAction({
+        roomSlug: roomSnapshot.room.slug,
+        actorParticipantId: activeParticipant.id,
+        fromParticipantId: transfer.fromParticipantId,
+        toParticipantId: transfer.toParticipantId,
+        amount: transfer.amount,
+        isPaid: nextIsPaid,
+        senderClientId: getClientId(),
+      });
+
+      if (!result.ok) {
+        setRoomSnapshot((prev) => ({ ...prev, settlements: previousSettlements }));
+        setActionError(result.error);
+        return;
+      }
+
+      setRoomSnapshot((prev) => {
+        const exists = prev.settlements.some(
+          (item) =>
+            item.fromParticipantId === result.data.fromParticipantId &&
+            item.toParticipantId === result.data.toParticipantId,
+        );
+        return {
+          ...prev,
+          settlements: exists
+            ? prev.settlements.map((item) =>
+                item.fromParticipantId === result.data.fromParticipantId &&
+                item.toParticipantId === result.data.toParticipantId
+                  ? result.data
+                  : item,
+              )
+            : [...prev.settlements, result.data],
+        };
+      });
+      showToast(nextIsPaid ? "Transfer ditandai lunas." : "Status lunas dibatalkan.");
+    } catch {
+      setRoomSnapshot((prev) => ({ ...prev, settlements: previousSettlements }));
+      setActionError("Gagal memperbarui status transfer. Periksa koneksi lalu coba lagi.");
+    } finally {
+      setTogglingTransferKey(null);
+    }
+  };
+
+  const handleCopyWhatsAppSummary = async () => {
+    try {
+      const roomUrl =
+        typeof window !== "undefined" ? window.location.href : `/room/${roomSnapshot.room.slug}`;
+      const summaryText = formatWhatsAppSummary({
+        roomTitle: roomSnapshot.room.title,
+        roomUrl,
+        billCount: roomSnapshot.bills.length,
+        participants: roomSnapshot.participants.map((p) => ({
+          id: p.id,
+          name: p.name,
+          paymentMethod: p.paymentMethod,
+          paymentAccount: p.paymentAccount,
+        })),
+        settlement: settlementResult,
+        settlementStatuses: roomSnapshot.settlements.map((s) => ({
+          fromParticipantId: s.fromParticipantId,
+          toParticipantId: s.toParticipantId,
+          amount: s.amount,
+          isPaid: s.isPaid,
+        })),
+      });
+
+      await navigator.clipboard.writeText(summaryText);
+      setCopiedWhatsApp(true);
+      showToast("Ringkasan WhatsApp tersalin ke clipboard.");
+      window.setTimeout(() => setCopiedWhatsApp(false), 2500);
+    } catch {
+      setActionError("Gagal menyalin ringkasan WhatsApp ke clipboard.");
+    }
+  };
+
+  const [leaveConfirmOpen, setLeaveConfirmOpen] = React.useState(false);
+
+  const openDemoCreateSheet = (reason?: string) => {
+    setDemoPromptReason(
+      reason ?? "Buat room asli untuk menyimpan struk, scan AI, dan undang teman via link.",
+    );
+    setDemoCreateSheetOpen(true);
+  };
+
+  const handleOpenAddBill = () => {
+    if (demoMode) {
+      openDemoCreateSheet("Simpan struk baru dan scan struk AI tersedia di room asli.");
+      return;
+    }
+    setEditingBill(null);
+    setOcrDraftState(null);
+    setBillSheetStep("upload");
+    setActionError(null);
+    setBillSheetOpen(true);
+  };
+
+  const handleOpenAddManualBill = () => {
+    if (demoMode) {
+      openDemoCreateSheet("Ketik struk manual tersedia di room asli.");
+      return;
+    }
+    setEditingBill(null);
+    setOcrDraftState(null);
+    setBillSheetStep("editor");
+    setActionError(null);
+    setBillSheetOpen(true);
+  };
+
+  const handleSplitUnclaimedEqually = async (billId: string) => {
+    const targetBill = roomSnapshot.bills.find((b) => b.id === billId);
+    if (!targetBill || roomSnapshot.participants.length === 0 || splittingEqually) {
+      return;
+    }
+
+    const unclaimedItems = targetBill.items.filter((item) => item.claims.length === 0);
+    if (unclaimedItems.length === 0) {
+      return;
+    }
+
+    setActionError(null);
+
+    if (demoMode) {
+      setRoomSnapshot((prev) => {
+        let nextBills = prev.bills;
+        for (const item of unclaimedItems) {
+          for (const participant of prev.participants) {
+            nextBills = applyOptimisticClaim(nextBills, {
+              billItemId: item.id,
+              participantId: participant.id,
+              shareCount: 1,
+            });
+          }
+        }
+        return { ...prev, bills: nextBills };
+      });
+      return;
+    }
+
+    setSplittingEqually(true);
+    setRoomSnapshot((prev) => {
+      let nextBills = prev.bills;
+      for (const item of unclaimedItems) {
+        for (const participant of prev.participants) {
+          nextBills = applyOptimisticClaim(nextBills, {
+            billItemId: item.id,
+            participantId: participant.id,
+            shareCount: 1,
+          });
+        }
+      }
+      return { ...prev, bills: nextBills };
+    });
+
+    try {
+      const clientId = getClientId();
+      const results = await Promise.all(
+        unclaimedItems.flatMap((item) =>
+          roomSnapshot.participants.map((participant) =>
+            setItemClaimAction({
+              roomSlug: roomSnapshot.room.slug,
+              billItemId: item.id,
+              participantId: participant.id,
+              shareCount: 1,
+              senderClientId: clientId,
+            }),
+          ),
+        ),
+      );
+      const firstFailed = results.find((res) => !res.ok);
+      if (firstFailed && !firstFailed.ok) {
+        setActionError(firstFailed.error);
+      }
+      await syncNow();
+    } catch {
+      setActionError("Gagal membagi rata item. Periksa koneksi lalu coba lagi.");
+      await syncNow();
+    } finally {
+      setSplittingEqually(false);
+    }
+  };
+
+  const handleOpenEditBill = (bill: BillRecord) => {
+    if (demoMode) {
+      openDemoCreateSheet("Edit struk dan simpan perubahan tersedia di room asli.");
+      return;
+    }
+    setEditingBill(bill);
+    setOcrDraftState(null);
+    setBillSheetStep("editor");
+    setActionError(null);
+    setBillSheetOpen(true);
+  };
+
+  const handleCloseBillSheet = () => {
+    setBillSheetOpen(false);
+    setOcrDraftState(null);
+    setEditingBill(null);
+  };
+
+  const handleDeleteBill = async (billId: string) => {
+    setActionError(null);
+    setDeletingBillId(billId);
+    try {
+      const result = await deleteBillAction({
+        roomSlug: roomSnapshot.room.slug,
+        billId,
+        senderClientId: getClientId(),
+      });
+      if (!result.ok) {
+        setActionError(result.error);
+        setDeletingBillId(null);
+        return;
+      }
+      setDeletingBillId(null);
+      setConfirmDeleteBillId(null);
+      await syncNow();
+      router.refresh();
+    } catch {
+      setActionError("Gagal menghapus struk.");
+      setDeletingBillId(null);
+    }
+  };
+
+  const handleViewReceiptImage = async (billId: string) => {
+    setActionError(null);
+    setLoadingReceiptUrl(true);
+    try {
+      const result = await getReceiptSignedUrlAction({
+        roomSlug: roomSnapshot.room.slug,
+        billId,
+      });
+      setLoadingReceiptUrl(false);
+      if (!result.ok) {
+        setActionError(result.error);
+        return;
+      }
+      setReceiptModalUrl(result.data.signedUrl);
+    } catch {
+      setLoadingReceiptUrl(false);
+      setActionError("Gagal memuat foto struk.");
+    }
+  };
+
+  return (
+    <div className="flex min-h-dvh flex-col bg-[#FAF7F2]">
+      <header className="sticky top-0 z-30 border-b border-[#E7E0D5] bg-[#FAF7F2]">
+        <div className="flex items-center justify-between gap-2 px-3 py-2.5">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                if (demoMode) {
+                  router.push("/");
+                  return;
+                }
+                setLeaveConfirmOpen(true);
+              }}
+              aria-label="Kembali ke beranda"
+              className="inline-flex min-h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center rounded-xl text-[#1C1A17] transition-[background-color] duration-150 ease-out hover:bg-[#F2EEE6] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
+            >
+              <ChevronLeft className="h-5 w-5" strokeWidth={1.5} />
+            </button>
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src="/brand/logomark.png"
+              alt=""
+              className="h-7 w-7 shrink-0 object-contain mix-blend-multiply"
+            />
+            <div className="min-w-0">
+              <h1 className="font-display truncate text-base font-bold text-[#1C1A17]">
+                {roomSnapshot.room.title}
+              </h1>
+              <p className="truncate text-xs text-[#8C857A]">
+                {roomSnapshot.bills.length} struk · {roomSnapshot.participants.length} orang
+              </p>
+            </div>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setActiveTab("participants")}
+              aria-label="Buka tab peserta dan rekening"
+              className="inline-flex min-h-11 cursor-pointer items-center rounded-full px-1.5 transition-[background-color] duration-150 ease-out hover:bg-[#F2EEE6] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
+            >
+              <AvatarStack
+                participants={roomSnapshot.participants}
+                maxVisible={4}
+                size="sm"
+                ringClassName="ring-[#FAF7F2]"
+              />
+            </button>
+
+            <button
+              type="button"
+              onClick={handleCopyLink}
+              aria-label={copiedLink ? "Link tersalin" : "Bagikan link room"}
+              title={copiedLink ? "Link tersalin" : "Bagikan link room"}
+              className={cn(
+                "inline-flex min-h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-xl border px-2.5 text-xs font-medium transition-[background-color,border-color,color] duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]",
+                copiedLink
+                  ? "border-[#A7F3D0] bg-[#ECFDF5] text-[#047857]"
+                  : "border-[#E7E0D5] bg-white text-[#1C1A17] hover:bg-[#F2EEE6]",
+              )}
+            >
+              {copiedLink ? (
+                <>
+                  <Check className="h-4 w-4" strokeWidth={1.5} />
+                  <span className="hidden sm:inline">Tersalin</span>
+                </>
+              ) : (
+                <Share2 className="h-4 w-4" strokeWidth={1.5} />
+              )}
+            </button>
+          </div>
+        </div>
+
+        <div className="px-4 pb-2.5">
+          <nav
+            className="grid grid-cols-3 gap-1.5 rounded-xl bg-[#F2EEE6] p-1"
+            aria-label="Navigasi room"
+          >
+            <button
+              type="button"
+              onClick={() => setActiveTab("bills")}
+              className={cn(
+                "inline-flex min-h-11 cursor-pointer items-center justify-center rounded-[10px] px-2 text-xs font-semibold transition-[background-color,color] duration-150 ease-out",
+                activeTab === "bills"
+                  ? "bg-[#1C1A17] text-white"
+                  : "text-[#5F5A52] hover:text-[#1C1A17]",
+              )}
+            >
+              <span className="truncate">Struk ({roomSnapshot.bills.length})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab("participants")}
+              className={cn(
+                "inline-flex min-h-11 cursor-pointer items-center justify-center rounded-[10px] px-2 text-xs font-semibold transition-[background-color,color] duration-150 ease-out",
+                activeTab === "participants"
+                  ? "bg-[#1C1A17] text-white"
+                  : "text-[#5F5A52] hover:text-[#1C1A17]",
+              )}
+            >
+              <span className="truncate">Peserta ({roomSnapshot.participants.length})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab("summary")}
+              className={cn(
+                "inline-flex min-h-11 cursor-pointer items-center justify-center rounded-[10px] px-2 text-xs font-semibold transition-[background-color,color] duration-150 ease-out",
+                activeTab === "summary"
+                  ? "bg-[#1C1A17] text-white"
+                  : "text-[#5F5A52] hover:text-[#1C1A17]",
+              )}
+            >
+              <span className="truncate">Ringkasan</span>
+            </button>
+          </nav>
+        </div>
+
+        <IdentityBar
+          participants={roomSnapshot.participants}
+          activeParticipant={activeParticipant}
+          realtimeStatus={realtimeStatus}
+          pickerOpen={identityPickerOpen}
+          onOpenPicker={() => setIdentityPickerOpen(true)}
+          onClosePicker={() => {
+            setIdentityPickerOpen(false);
+            setPendingClaimItemId(null);
+          }}
+          onSelectParticipant={handleSelectIdentity}
+          onManageParticipants={() => {
+            setIdentityPickerOpen(false);
+            setPendingClaimItemId(null);
+            setActiveTab("participants");
+          }}
+        />
+      </header>
+
+      <main className="flex-1 space-y-4 px-4 py-4 pb-28">
+        {demoMode ? (
+          <div className="flex items-center justify-between gap-2.5 rounded-2xl border border-[#A7F3D0] bg-[#ECFDF5] px-3.5 py-2.5 text-xs text-[#047857]">
+            <span className="min-w-0 leading-snug font-medium">
+              Mode contoh interaktif — coba tap menu di struk dan lihat hitungannya langsung
+            </span>
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => openDemoCreateSheet()}
+              className="shrink-0"
+            >
+              Bikin room asli
+            </Button>
+          </div>
+        ) : null}
+
+        {actionError ? (
+          <div
+            role="alert"
+            className="rounded-xl border border-red-200 bg-[var(--owe-soft)] px-3.5 py-2.5 text-xs font-medium text-[var(--owe)]"
+          >
+            {actionError}
+          </div>
+        ) : null}
+
+        {activeTab === "bills" ? (
+          roomSnapshot.bills.length === 0 ? (
+            <div className="rounded-2xl border border-[#E7E0D5] bg-white p-6 text-center">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src="/brand/empty-receipt-illustration.png"
+                alt="Ilustrasi memindai struk belanja"
+                className="mx-auto h-40 w-40 object-contain mix-blend-multiply"
+              />
+              <h2 className="font-display mt-2 text-lg font-bold text-[#1C1A17]">
+                Belum ada struk.
+              </h2>
+              <p className="mt-1.5 text-xs leading-relaxed text-[#5F5A52]">
+                Foto struk pertama, sisanya biar dihitung otomatis.
+              </p>
+              <div className="mt-5 space-y-2">
+                <Button type="button" size="lg" className="w-full" onClick={handleOpenAddBill}>
+                  <Camera className="h-4 w-4" strokeWidth={1.5} />
+                  Foto struk
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="lg"
+                  className="w-full"
+                  onClick={handleOpenAddManualBill}
+                >
+                  <PenLine className="h-4 w-4" strokeWidth={1.5} />
+                  Ketik manual
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-4">
+              {roomSnapshot.bills.length > 1 ? (
+                <div className="flex gap-2 overflow-x-auto pb-1">
+                  {roomSnapshot.bills.map((bill) => {
+                    const payer = participantMap.get(bill.paidByParticipantId);
+                    const isSelected = bill.id === activeBill?.id;
+                    const hasUnclaimed = bill.items.some((item) => item.claims.length === 0);
+                    return (
+                      <button
+                        key={bill.id}
+                        type="button"
+                        onClick={() => setSelectedBillId(bill.id)}
+                        className={cn(
+                          "min-h-11 shrink-0 cursor-pointer rounded-xl border px-3.5 py-2 text-left transition-[background-color,border-color,color] duration-150 ease-out",
+                          isSelected
+                            ? "border-[#047857] bg-[#ECFDF5] text-[#065F46]"
+                            : "border-[#E7E0D5] bg-white text-[#1C1A17] hover:bg-[#F2EEE6]",
+                        )}
+                      >
+                        <div className="flex items-center gap-1.5 text-xs font-semibold">
+                          <span>{bill.title}</span>
+                          {hasUnclaimed ? (
+                            <span
+                              title="Masih ada item tanpa pemilik"
+                              className="h-2 w-2 rounded-full bg-[#F59E0B]"
+                            />
+                          ) : null}
+                        </div>
+                        <div className="mt-0.5 text-[11px] opacity-85">
+                          {payer?.name ?? "Peserta"} · <RupiahText amount={bill.grandTotal} />
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : null}
+
+              {activeBill && activeBillSplit && activeBillSplit.unclaimedItemIds.length > 0 ? (
+                <UnclaimedWarningBanner
+                  unclaimedCount={activeBillSplit.unclaimedItemIds.length}
+                  totalUnclaimedAmount={activeBillSplit.unclaimedTotal}
+                  onJumpToUnclaimed={() => handleJumpToUnclaimed(activeBill.id)}
+                  onSplitEqually={() => handleSplitUnclaimedEqually(activeBill.id)}
+                  isSplittingEqually={splittingEqually}
+                />
+              ) : unclaimedSummary.count > 0 ? (
+                <UnclaimedWarningBanner
+                  unclaimedCount={unclaimedSummary.count}
+                  totalUnclaimedAmount={settlementResult.totalUnclaimed}
+                  actionLabel="Buka struk terkait"
+                  onJumpToUnclaimed={() => handleJumpToUnclaimed()}
+                />
+              ) : null}
+
+              {activeBill ? (
+                <section aria-label={`Struk ${activeBill.title}`} className="receipt-serrated">
+                  <div className="rounded-t-2xl border-x border-t border-[#E7E0D5] bg-white p-4">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <h2 className="font-display truncate text-base font-bold text-[#1C1A17]">
+                          {activeBill.title}
+                        </h2>
+                        <p className="mt-0.5 text-xs text-[#8C857A]">
+                          Dibayar{" "}
+                          <span className="font-medium text-[#5F5A52]">
+                            {participantMap.get(activeBill.paidByParticipantId)?.name ?? "Peserta"}
+                          </span>
+                        </p>
+                      </div>
+
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        {(() => {
+                          const payer = participantMap.get(activeBill.paidByParticipantId);
+                          return payer ? (
+                            <AvatarBadge
+                              name={payer.name}
+                              color={payer.avatarColor}
+                              size="sm"
+                              singleInitial
+                            />
+                          ) : null;
+                        })()}
+                        {activeBill.hasReceiptImage ? (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={() => handleViewReceiptImage(activeBill.id)}
+                            disabled={loadingReceiptUrl}
+                          >
+                            {loadingReceiptUrl ? (
+                              <Loader2 className="h-4 w-4 animate-spin" strokeWidth={1.5} />
+                            ) : (
+                              <ImageIcon className="h-4 w-4" strokeWidth={1.5} />
+                            )}
+                            Foto
+                          </Button>
+                        ) : null}
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          aria-label={`Edit ${activeBill.title}`}
+                          onClick={() => handleOpenEditBill(activeBill)}
+                        >
+                          <Pencil className="h-4 w-4 text-[#5F5A52]" strokeWidth={1.5} />
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          aria-label={`Hapus ${activeBill.title}`}
+                          onClick={() => {
+                            if (demoMode) {
+                              openDemoCreateSheet("Hapus struk tersedia di room asli.");
+                              return;
+                            }
+                            setConfirmDeleteBillId(
+                              confirmDeleteBillId === activeBill.id ? null : activeBill.id,
+                            );
+                          }}
+                        >
+                          <Trash2 className="h-4 w-4 text-[var(--owe)]" strokeWidth={1.5} />
+                        </Button>
+                      </div>
+                    </div>
+
+                    {confirmDeleteBillId === activeBill.id ? (
+                      <div className="mt-3 flex items-center justify-between gap-2 rounded-xl border border-red-200 bg-[var(--owe-soft)] px-3 py-2.5 text-xs text-[var(--owe)]">
+                        <span>Hapus struk ini beserta semua pilihan menunya?</span>
+                        <div className="flex shrink-0 gap-2">
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => setConfirmDeleteBillId(null)}
+                            disabled={deletingBillId === activeBill.id}
+                          >
+                            Batal
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="destructive"
+                            size="sm"
+                            onClick={() => handleDeleteBill(activeBill.id)}
+                            disabled={deletingBillId === activeBill.id}
+                          >
+                            {deletingBillId === activeBill.id ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.5} />
+                            ) : (
+                              "Ya, hapus"
+                            )}
+                          </Button>
+                        </div>
+                      </div>
+                    ) : null}
+
+                    <div className="receipt-divider my-3.5" />
+
+                    <div className="mb-2 flex items-center justify-between text-[11px] text-[#8C857A]">
+                      <span>Tap menu yang kamu pesan</span>
+                      <span className="font-receipt-mono">{activeBill.items.length} item</span>
+                    </div>
+
+                    <div>
+                      {activeBill.items.map((item) => (
+                        <ClaimableItemCard
+                          key={item.id}
+                          item={item}
+                          participantMap={participantMap}
+                          totalParticipantsCount={roomSnapshot.participants.length}
+                          activeParticipantId={activeParticipant?.id ?? null}
+                          isHighlighted={highlightedItemId === item.id}
+                          onSetClaim={handleSetClaim}
+                        />
+                      ))}
+                    </div>
+
+                    <div className="receipt-divider my-3.5" />
+
+                    <div className="space-y-1.5 text-xs">
+                      <div className="flex justify-between text-[#5F5A52]">
+                        <span>Subtotal</span>
+                        <RupiahText amount={activeBill.subtotal} />
+                      </div>
+                      {activeBill.taxAmount > 0 ? (
+                        <div className="flex justify-between text-[#5F5A52]">
+                          <span>Pajak / PB1</span>
+                          <RupiahText amount={activeBill.taxAmount} />
+                        </div>
+                      ) : null}
+                      {activeBill.serviceCharge > 0 ? (
+                        <div className="flex justify-between text-[#5F5A52]">
+                          <span>Service charge</span>
+                          <RupiahText amount={activeBill.serviceCharge} />
+                        </div>
+                      ) : null}
+                      {activeBill.discountAmount > 0 ? (
+                        <div className="flex justify-between text-[#047857]">
+                          <span>Diskon</span>
+                          <RupiahText amount={-activeBill.discountAmount} />
+                        </div>
+                      ) : null}
+                      {activeBill.roundingAdjustment !== 0 ? (
+                        <div className="flex justify-between text-[#5F5A52]">
+                          <span>Pembulatan</span>
+                          <RupiahText amount={activeBill.roundingAdjustment} />
+                        </div>
+                      ) : null}
+                      <div className="receipt-divider my-2" />
+                      <div className="flex items-baseline justify-between text-base font-bold text-[#1C1A17]">
+                        <span>Total</span>
+                        <RupiahText amount={activeBill.grandTotal} className="text-lg font-bold" />
+                      </div>
+                      <div className="pt-1">
+                        {activeBill.items.reduce((sum, item) => sum + item.totalPrice, 0) ===
+                        activeBill.subtotal ? (
+                          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#047857]">
+                            <CheckCircle2 className="h-3.5 w-3.5" strokeWidth={1.5} />
+                            Cocok dengan struk
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#B45309]">
+                            <AlertCircle className="h-3.5 w-3.5" strokeWidth={1.5} />
+                            Jumlah item berbeda dengan subtotal struk
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                </section>
+              ) : null}
+            </div>
+          )
+        ) : null}
+
+        {activeTab === "participants" ? (
+          <ParticipantsSheet
+            roomSlug={roomSnapshot.room.slug}
+            participants={roomSnapshot.participants}
+            bills={roomSnapshot.bills}
+            getSenderClientId={getClientId}
+            onMutated={() => {
+              void syncNow();
+            }}
+            onDemoActionBlocked={
+              demoMode
+                ? () =>
+                    openDemoCreateSheet(
+                      "Tambah, edit, atau hapus peserta tersedia di room asli.",
+                    )
+                : undefined
+            }
+          />
+        ) : null}
+
+        {activeTab === "summary" ? (
+          <SettlementView
+            roomTitle={roomSnapshot.room.title}
+            participants={roomSnapshot.participants}
+            bills={roomSnapshot.bills}
+            settlementResult={settlementResult}
+            settlements={roomSnapshot.settlements}
+            activeParticipantId={activeParticipant?.id ?? null}
+            unclaimedCount={unclaimedSummary.count}
+            togglingTransferKey={togglingTransferKey}
+            copiedWhatsApp={copiedWhatsApp}
+            onTogglePaid={handleToggleSettlementPaid}
+            onJumpToUnclaimed={() => handleJumpToUnclaimed()}
+            onGoToParticipants={() => setActiveTab("participants")}
+            onOpenIdentityPicker={() => setIdentityPickerOpen(true)}
+            onCopyWhatsApp={handleCopyWhatsAppSummary}
+          />
+        ) : null}
+      </main>
+
+      {toastMessage ? (
+        <div
+          role="status"
+          aria-live="polite"
+          className="pointer-events-none fixed inset-x-0 bottom-22 z-30 mx-auto flex max-w-lg justify-center px-4"
+        >
+          <div className="rounded-xl bg-[#1C1A17] px-4 py-2.5 text-xs font-medium text-white shadow-md">
+            {toastMessage}
+          </div>
+        </div>
+      ) : null}
+
+      <footer className="fixed inset-x-0 bottom-0 z-20 mx-auto max-w-lg border-t border-[#E7E0D5] bg-[#FAF7F2] px-4 pt-2.5 pb-[calc(0.75rem+env(safe-area-inset-bottom))]">
+        {activeTab === "summary" ? (
+          <div className="flex items-center gap-2.5">
+            <Button
+              type="button"
+              variant="outline"
+              size="lg"
+              className="flex-1 bg-white"
+              onClick={handleCopyLink}
+            >
+              {copiedLink ? (
+                <>
+                  <Check className="h-4 w-4 text-[#047857]" strokeWidth={1.5} />
+                  Link tersalin
+                </>
+              ) : (
+                <>
+                  <Share2 className="h-4 w-4" strokeWidth={1.5} />
+                  Bagikan link
+                </>
+              )}
+            </Button>
+            <Button
+              type="button"
+              size="lg"
+              className="flex-1"
+              onClick={handleCopyWhatsAppSummary}
+            >
+              {copiedWhatsApp ? (
+                <>
+                  <Check className="h-4 w-4" strokeWidth={1.5} />
+                  Tersalin
+                </>
+              ) : (
+                <>
+                  <WhatsAppIcon className="h-4 w-4" />
+                  Salin untuk WhatsApp
+                </>
+              )}
+            </Button>
+          </div>
+        ) : (
+          <div className="flex items-center justify-between gap-3">
+            {activeParticipant ? (
+              <button
+                type="button"
+                onClick={() => setActiveTab("summary")}
+                className="min-h-12 min-w-0 flex-1 cursor-pointer rounded-xl px-2 py-1 text-left transition-[background-color] duration-150 ease-out hover:bg-[#F2EEE6] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
+              >
+                <span className="block truncate text-xs text-[#5F5A52]">
+                  Bagianmu ({activeParticipant.name})
+                </span>
+                <span className="block truncate text-lg font-bold text-[#1C1A17]">
+                  <RupiahText amount={activeParticipantBalance?.totalOwed ?? 0} />
+                </span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setIdentityPickerOpen(true)}
+                className="min-h-12 min-w-0 flex-1 cursor-pointer rounded-xl px-2 py-1 text-left transition-[background-color] duration-150 ease-out hover:bg-[#F2EEE6] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
+              >
+                <span className="block truncate text-[11px] text-[#8C857A]">
+                  Belum pilih nama
+                </span>
+                <span className="block truncate text-xs font-semibold text-[#B45309]">
+                  Tap untuk pilih namamu
+                </span>
+              </button>
+            )}
+
+            <Button type="button" size="lg" className="shrink-0" onClick={handleOpenAddBill}>
+              <Camera className="h-4 w-4" strokeWidth={1.5} />
+              Foto struk
+            </Button>
+          </div>
+        )}
+      </footer>
+
+      <BottomSheet
+        open={billSheetOpen}
+        onClose={handleCloseBillSheet}
+        title={
+          editingBill
+            ? `Edit struk: ${editingBill.title}`
+            : billSheetStep === "upload"
+              ? "Tambah struk baru"
+              : ocrDraftState
+                ? "Verifikasi hasil scan struk"
+                : "Tambah struk manual"
+        }
+        description={
+          editingBill
+            ? "Perbarui item, pajak/PB1, service charge, diskon, dan pembulatan struk"
+            : billSheetStep === "upload"
+              ? "Foto struk untuk dibaca AI atau langsung isi manual"
+              : ocrDraftState
+                ? "Cek kembali seluruh item dan angka sebelum disimpan ke room"
+                : "Isi item, pajak/PB1, service charge, diskon, dan pembulatan struk"
+        }
+      >
+        {billSheetStep === "upload" && !editingBill ? (
+          <ReceiptUploadSheet
+            roomSlug={roomSnapshot.room.slug}
+            onOcrReady={(payload) => {
+              setOcrDraftState(payload);
+              setBillSheetStep("editor");
+            }}
+            onChooseManual={() => {
+              setOcrDraftState(null);
+              setBillSheetStep("editor");
+            }}
+            onCancel={handleCloseBillSheet}
+          />
+        ) : (
+          <BillEditorForm
+            key={editingBill?.id ?? (ocrDraftState ? "ocr-draft" : "manual-new")}
+            roomSlug={roomSnapshot.room.slug}
+            participants={roomSnapshot.participants}
+            initialBill={editingBill}
+            ocrDraft={ocrDraftState?.draft ?? null}
+            ocrValidation={ocrDraftState?.validation ?? null}
+            pendingReceiptFile={ocrDraftState?.receiptFile ?? null}
+            getSenderClientId={getClientId}
+            onRescanRequest={
+              !editingBill && ocrDraftState
+                ? () => {
+                    setOcrDraftState(null);
+                    setBillSheetStep("upload");
+                  }
+                : undefined
+            }
+            onViewExistingReceipt={
+              editingBill?.hasReceiptImage
+                ? () => handleViewReceiptImage(editingBill.id)
+                : undefined
+            }
+            loadingExistingReceipt={loadingReceiptUrl}
+            onSuccess={() => {
+              handleCloseBillSheet();
+              void syncNow();
+            }}
+            onCancel={handleCloseBillSheet}
+          />
+        )}
+      </BottomSheet>
+
+      <BottomSheet
+        open={Boolean(receiptModalUrl)}
+        onClose={() => setReceiptModalUrl(null)}
+        title="Foto struk asli"
+        description="Tautan aman sementara (berlaku 15 menit)"
+      >
+        {receiptModalUrl ? (
+          <div className="space-y-3">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={receiptModalUrl}
+              alt="Foto struk"
+              className="w-full rounded-xl border border-[var(--border)] object-contain"
+            />
+          </div>
+        ) : null}
+      </BottomSheet>
+
+      <BottomSheet
+        open={leaveConfirmOpen}
+        onClose={() => setLeaveConfirmOpen(false)}
+        title="Keluar dari room ini?"
+        description="Karena tanpa login, pastikan link room sudah kamu salin supaya bisa balik lagi nanti."
+      >
+        <div className="space-y-3">
+          <Button
+            type="button"
+            variant="outline"
+            size="lg"
+            className="w-full"
+            onClick={handleCopyLink}
+          >
+            {copiedLink ? (
+              <>
+                <Check className="h-4 w-4 text-[#047857]" strokeWidth={1.5} />
+                Link tersalin
+              </>
+            ) : (
+              <>
+                <Share2 className="h-4 w-4" strokeWidth={1.5} />
+                Salin link dulu
+              </>
+            )}
+          </Button>
+
+          <div className="grid grid-cols-2 gap-2">
+            <Button
+              type="button"
+              variant="secondary"
+              size="lg"
+              className="w-full"
+              onClick={() => setLeaveConfirmOpen(false)}
+            >
+              Tetap di room
+            </Button>
+            <Button
+              type="button"
+              size="lg"
+              className="w-full"
+              onClick={() => {
+                setLeaveConfirmOpen(false);
+                router.push("/");
+              }}
+            >
+              Ya, keluar
+            </Button>
+          </div>
+        </div>
+      </BottomSheet>
+
+      <BottomSheet
+        open={demoCreateSheetOpen}
+        onClose={() => setDemoCreateSheetOpen(false)}
+        title="Bikin room patungan asli"
+        description={demoPromptReason ?? "Isi nama acara dan peserta, tanpa perlu login"}
+      >
+        <CreateRoomForm inSheet />
+      </BottomSheet>
+    </div>
+  );
+}
