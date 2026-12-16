@@ -50,6 +50,7 @@ describe("sitemap dan robots", () => {
     vi.stubEnv("NEXT_PUBLIC_APP_URL", "https://patungan.example");
     expect(sitemap().map((entry) => entry.url)).toEqual([
       "https://patungan.example/",
+      "https://patungan.example/cara-split-bill",
       "https://patungan.example/demo",
     ]);
   });

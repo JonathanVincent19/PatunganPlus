@@ -3,7 +3,7 @@
 import * as React from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Camera, CheckCircle2, Send } from "lucide-react";
+import { ArrowRight, Camera, CheckCircle2, Send } from "lucide-react";
 import { BrandLogo } from "@/components/brand/brand-logo";
 import { CreateRoomForm } from "@/components/room/create-room-form";
 import { Button } from "@/components/ui/button";
@@ -209,6 +209,17 @@ export function LandingHero() {
             >
               Lihat contoh room
             </Button>
+          </Link>
+          <Link
+            href="/cara-split-bill"
+            className="group flex min-h-11 items-center justify-center gap-1 rounded-[10px] text-sm font-medium text-[var(--ink-secondary)] transition-[color] duration-150 ease-out hover:text-[var(--foreground)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
+          >
+            Cara split bill &amp; tanya jawab
+            <ArrowRight
+              aria-hidden="true"
+              className="h-4 w-4 transition-transform duration-150 ease-out group-hover:translate-x-0.5 motion-reduce:transition-none"
+              strokeWidth={1.5}
+            />
           </Link>
         </div>
       </section>
