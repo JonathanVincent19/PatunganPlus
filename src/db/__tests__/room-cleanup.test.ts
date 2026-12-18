@@ -14,8 +14,6 @@ function fixture() {
     eq: vi.fn().mockReturnThis(),
     order: vi.fn().mockReturnThis(),
     limit: vi.fn().mockResolvedValue({ data: [{ id: "room-a" }], count: 1 }),
-    delete: vi.fn().mockReturnThis(),
-    not: vi.fn().mockReturnValue({ select: async () => ({ data: [{ id: "room-a" }] }) }),
   };
   const client = {
     from: () => query,
@@ -32,27 +30,26 @@ describe("job retensi", () => {
     expect(query.eq).toHaveBeenCalledWith("ever_had_bill", false);
     expect(client.rpc).not.toHaveBeenCalled();
     expect(storage.remove).not.toHaveBeenCalled();
-    expect(query.delete).not.toHaveBeenCalled();
   });
 
   it("melewati kandidat yang baru aktif", async () => {
-    const { client, storage, query } = fixture();
-    client.rpc.mockResolvedValueOnce({ data: false });
+    const { client, storage } = fixture();
+    client.rpc.mockImplementation(async (name: string) => ({ data: name !== "begin_room_cleanup" }));
     expect(await runCleanup(client, { apply: true })).toMatchObject({ skipped: 1 });
     expect(storage.list).not.toHaveBeenCalled();
-    expect(query.delete).not.toHaveBeenCalled();
+    expect(client.rpc).not.toHaveBeenCalledWith("finish_room_cleanup", expect.anything());
   });
 
   it("mempertahankan Room sampai folder benar-benar kosong dan bisa dicoba ulang", async () => {
-    const { client, storage, query } = fixture();
+    const { client, storage } = fixture();
     const run = () => runCleanup(client, { apply: true, emptyOnly: false });
     storage.remove.mockResolvedValueOnce({ error: new Error() });
     expect(await run()).toMatchObject({ failed: 1 });
     expect(await run()).toMatchObject({ failed: 1 });
     expect(storage.remove).toHaveBeenCalledWith(["room-a/foto.jpg"]);
-    expect(query.delete).not.toHaveBeenCalled();
+    expect(client.rpc).not.toHaveBeenCalledWith("finish_room_cleanup", expect.anything());
     storage.list.mockResolvedValue({ data: [] });
     expect(await run()).toMatchObject({ deleted: 1 });
-    expect(query.not).toHaveBeenCalledWith("cleanup_started_at", "is", null);
+    expect(client.rpc).toHaveBeenCalledWith("finish_room_cleanup", { p_room_id: "room-a" });
   });
 });

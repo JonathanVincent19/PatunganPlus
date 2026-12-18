@@ -22,6 +22,13 @@ interface DbRoomRow {
   cleanup_started_at?: string | null;
 }
 
+export async function wasShortRoomRemoved(slug: string): Promise<boolean> {
+  const { data, error } = await getSupabaseAdmin().rpc("was_short_room_removed", { p_slug: slug });
+  if (error?.code === "PGRST202") return false; // Migrasi 0005 belum tersedia.
+  if (error) throw new Error("Gagal memeriksa status Room.");
+  return data === true;
+}
+
 interface DbParticipantRow {
   id: string;
   room_id: string;

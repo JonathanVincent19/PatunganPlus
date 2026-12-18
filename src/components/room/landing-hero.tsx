@@ -71,6 +71,13 @@ export function LandingHero() {
   const [roomLinkInput, setRoomLinkInput] = React.useState("");
   const [openRoomError, setOpenRoomError] = React.useState<string | null>(null);
 
+  React.useEffect(() => {
+    if (window.location.hash === "#buat-room") {
+      setCreateSheetOpen(true);
+      window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search);
+    }
+  }, []);
+
   const handleOpenExistingRoom = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setOpenRoomError(null);

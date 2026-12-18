@@ -24,6 +24,10 @@ async function readFolder(storage, id) {
 
 // Proses satu batch per pemanggilan. Penanda di rooms tetap ada setelah kegagalan.
 export async function runCleanup(client, { apply = false, emptyOnly = true } = {}) {
+  if (apply) {
+    const prune = await client.rpc("prune_room_removal_notices");
+    if (prune.error) throw new Error("prune-notices");
+  }
   const now = new Date().toISOString();
   let query = client.from("rooms")
     .select("id, ever_had_bill, cleanup_started_at", { count: "exact" })
@@ -63,10 +67,9 @@ export async function runCleanup(client, { apply = false, emptyOnly = true } = {
         if (result.error) throw new Error("remove");
       }
       if ((await readFolder(storage, room.id)).length) throw new Error("verify");
-      const result = await client.from("rooms").delete().eq("id", room.id)
-        .not("cleanup_started_at", "is", null).select("id");
+      const result = await client.rpc("finish_room_cleanup", { p_room_id: room.id });
       if (result.error) throw new Error("finalize");
-      if (result.data?.length) report.deleted++;
+      if (result.data === true) report.deleted++;
       else report.skipped++;
     } catch {
       report.failed++;

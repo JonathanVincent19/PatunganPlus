@@ -1,9 +1,10 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { RoomShell } from "@/components/room/room-shell";
+import { RoomUnavailable } from "@/components/room/room-unavailable";
 import { BRAND_CONFIG } from "@/config/brand";
 import { formatRupiah } from "@/lib/formatters/currency";
-import { getRoomSnapshotBySlug } from "@/lib/supabase/room-queries";
+import { getRoomSnapshotBySlug, wasShortRoomRemoved } from "@/lib/supabase/room-queries";
 import { roomSlugSchema } from "@/lib/validators/common";
 
 export const dynamic = "force-dynamic";
@@ -85,6 +86,7 @@ export default async function RoomPage({ params }: RoomPageProps) {
   const snapshot = await getRoomSnapshotBySlug(slug);
 
   if (!snapshot) {
+    if (await wasShortRoomRemoved(slug)) return <RoomUnavailable removed />;
     notFound();
   }
 

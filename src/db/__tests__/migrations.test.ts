@@ -35,6 +35,7 @@ beforeAll(async () => {
   await db.exec(read("0002_security_hardening.sql"));
   await db.exec(read("0003_hard_limits.sql"));
   await db.exec(read("0004_room_retention.sql"));
+  await db.exec(read("0005_short_room_removals.sql"));
 }, 60_000);
 
 afterAll(async () => {
@@ -255,5 +256,36 @@ describe("retensi Room", () => {
     await db.query("update participants set name='Uji' where room_id=$1", [roomId]);
     await db.exec("rollback");
     expect(await mark(roomId)).toBe(true);
+  });
+
+  it("mencatat penghapusan Room 24 jam saja dan membuang penanda lama", async () => {
+    const legacy = await db.query<{ id: string }>(
+      "insert into rooms(slug,title,expires_at,short_retention) values ('retensi-lama-notice','Lama',null,false) returning id",
+    );
+    await activate();
+    const short = await createRoom("retensi-pendek-notice");
+    const billed = await createRoom("retensi-struk-notice");
+    await db.query("insert into bills(room_id,paid_by_participant_id,title) values ($1,$2,'T')", [billed.roomId,billed.payerId]);
+    const finish = async (id: string) => (await db.query<{ ok: boolean }>(
+      "select finish_room_cleanup($1) as ok", [id],
+    )).rows[0]?.ok;
+    const removed = async (slug: string) => (await db.query<{ ok: boolean }>(
+      "select was_short_room_removed($1) as ok", [slug],
+    )).rows[0]?.ok;
+    expect(await finish(short.roomId)).toBe(false);
+    for (const id of [legacy.rows[0]!.id, short.roomId, billed.roomId]) {
+      await expire(id);
+      expect(await mark(id, false)).toBe(true);
+      expect(await finish(id)).toBe(true);
+    }
+    expect(await finish(short.roomId)).toBe(false);
+    expect(await removed("retensi-pendek-notice")).toBe(true);
+    expect(await removed("retensi-lama-notice")).toBe(false);
+    expect(await removed("retensi-struk-notice")).toBe(false);
+    expect(await removed("room-tidak-ada")).toBe(false);
+    await db.exec("update short_room_removals set removed_at=now()-interval '31 days'");
+    expect(await removed("retensi-pendek-notice")).toBe(false);
+    await db.exec("select prune_room_removal_notices()");
+    expect((await db.query("select * from short_room_removals")).rows).toHaveLength(0);
   });
 });
