@@ -68,7 +68,7 @@ export function RoomExpiry({ slug, expiresAt, everHadBill, onExtended }: {
     <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] px-3 py-2 text-xs text-[var(--ink-secondary)]">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <p>Room dan foto bisa dihapus mulai</p>
+          <p>Room dan foto akan dihapus mulai</p>
           <time className="font-semibold tabular-nums" dateTime={new Date(deadline).toISOString()}>
             {formatDeadline.format(deadline)} WIB
           </time>
