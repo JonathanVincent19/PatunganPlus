@@ -28,3 +28,6 @@ enabled = true
 
 [realtime]
 enabled = true
+
+[functions.room-cleanup]
+verify_jwt = false

@@ -28,6 +28,7 @@ describe("job retensi", () => {
     const { client, query, storage } = fixture();
     expect(await runCleanup(client)).toMatchObject({ bytes: 123, files: 1, deleted: 0 });
     expect(query.eq).toHaveBeenCalledWith("ever_had_bill", false);
+    expect(query.eq).toHaveBeenCalledWith("short_retention", true);
     expect(client.rpc).not.toHaveBeenCalled();
     expect(storage.remove).not.toHaveBeenCalled();
   });

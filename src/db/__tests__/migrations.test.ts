@@ -36,6 +36,7 @@ beforeAll(async () => {
   await db.exec(read("0003_hard_limits.sql"));
   await db.exec(read("0004_room_retention.sql"));
   await db.exec(read("0005_short_room_removals.sql"));
+  await db.exec(read("0006_limit_initial_room_cleanup.sql"));
 }, 60_000);
 
 afterAll(async () => {
@@ -211,6 +212,10 @@ describe("retensi Room", () => {
     expect(await days(roomId)).toBeNull();
     await activate();
     expect(await days(roomId)).toBe(30);
+    await expire(roomId);
+    expect(await mark(roomId)).toBe(false);
+    // Tenggat simulasi dimundurkan. Perpanjangan biasa tidak mengurangi masa tenggang.
+    await db.query("update rooms set expires_at=now()+interval '30 days' where id=$1", [roomId]);
     await db.query("select record_room_activity($1)", [roomId]);
     expect(await days(roomId)).toBe(30);
     const next = await createRoom("retensi-baru-001");
