@@ -34,6 +34,7 @@ Flag `--local` memakai Supabase lokal. Untuk menghentikan layanan lokal jalankan
 - Perubahan peserta, struk, item, klaim, pembayaran dan tombol Perpanjang Room memperbarui masa berlaku. Membuka halaman dan sinkronisasi bersifat pasif. Upload mendapat perlindungan satu jam untuk menyelesaikan penyimpanan.
 - Waktu di UI menggunakan WIB. Setelah tenggat, Room masih dapat diperpanjang sampai proses cleanup menandai Room. Setelah ditandai, Room tertutup untuk aktivitas baru termasuk saat menunggu retry.
 - Jika Room dengan kebijakan awal 24 jam dihapus sistem tanpa pernah memiliki struk, tautannya menampilkan alasan dan tombol Buat room baru selama 30 hari. Worker menyimpan hash slug dan waktu penghapusan saja, lalu membersihkan penanda yang lewat 30 hari.
+- Kartu perpanjangan muncul mulai 6 jam sebelum tenggat jika Room belum pernah memiliki struk, dan mulai 24 jam sebelum tenggat jika pernah memiliki struk. Setelah perpanjangan berhasil, kartu hilang sampai jendela peringatan berikutnya.
 - Foto yang terhubung ikut masa berlaku Room. Pembersihan foto yatim saat upload tetap berlaku.
 
 ## Operasi produksi

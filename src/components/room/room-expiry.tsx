@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { extendRoomAction } from "@/actions/retention";
 import { Button } from "@/components/ui/button";
 
@@ -10,11 +10,38 @@ const formatDeadline = new Intl.DateTimeFormat("id-ID", {
   timeZone: "Asia/Jakarta",
 });
 
-export function RoomExpiry({ slug, expiresAt }: { slug: string; expiresAt: string }) {
+const HOUR_MS = 60 * 60 * 1_000;
+const MAX_TIMEOUT_MS = 2_147_483_647;
+
+export function RoomExpiry({ slug, expiresAt, everHadBill, onExtended }: {
+  slug: string;
+  expiresAt: string;
+  everHadBill: boolean;
+  onExtended: () => void;
+}) {
   const [pending, setPending] = useState(false);
   const [extendedUntil, setExtendedUntil] = useState(0);
   const [message, setMessage] = useState("");
+  const [now, setNow] = useState<number | null>(null);
   const deadline = Math.max(Date.parse(expiresAt), extendedUntil);
+  const warningStartsAt = deadline - (everHadBill ? 24 : 6) * HOUR_MS;
+
+  useEffect(() => {
+    let timer: number | undefined;
+    function updateClock() {
+      window.clearTimeout(timer);
+      const current = Date.now();
+      setNow(current);
+      const wait = warningStartsAt - current;
+      if (wait > 0) timer = window.setTimeout(updateClock, Math.min(wait, MAX_TIMEOUT_MS));
+    }
+    updateClock();
+    document.addEventListener("visibilitychange", updateClock);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", updateClock);
+    };
+  }, [warningStartsAt]);
 
   async function extend() {
     setPending(true);
@@ -23,9 +50,8 @@ export function RoomExpiry({ slug, expiresAt }: { slug: string; expiresAt: strin
       const result = await extendRoomAction(slug);
       if (result.ok) {
         setExtendedUntil(Date.parse(result.data));
-        setMessage(Date.parse(result.data) > deadline
-          ? "Masa berlaku Room sudah diperbarui."
-          : "Masa berlaku masih mengikuti tenggat yang lebih panjang.");
+        setNow(Date.now());
+        onExtended();
       } else {
         setMessage(result.error);
       }
@@ -35,6 +61,8 @@ export function RoomExpiry({ slug, expiresAt }: { slug: string; expiresAt: strin
       setPending(false);
     }
   }
+
+  if (now === null || !Number.isFinite(deadline) || now < warningStartsAt) return null;
 
   return (
     <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] px-3 py-2 text-xs text-[var(--ink-secondary)]">
@@ -49,7 +77,9 @@ export function RoomExpiry({ slug, expiresAt }: { slug: string; expiresAt: strin
           {pending ? "Memperpanjang…" : "Perpanjang Room"}
         </Button>
       </div>
-      <p role="status">{message}</p>
+      <p role="status" className={message ? "mt-2 text-xs text-[var(--ink-secondary)]" : "sr-only"}>
+        {message}
+      </p>
     </div>
   );
 }

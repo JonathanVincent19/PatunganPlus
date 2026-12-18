@@ -19,6 +19,7 @@ interface DbRoomRow {
   created_at: string;
   updated_at: string;
   expires_at?: string | null;
+  ever_had_bill?: boolean;
   cleanup_started_at?: string | null;
 }
 
@@ -127,6 +128,7 @@ export async function getRoomBySlug(slug: string): Promise<RoomRecord | null> {
     createdAt: data.created_at,
     updatedAt: data.updated_at,
     expiresAt: data.expires_at ?? null,
+    everHadBill: data.ever_had_bill ?? false,
   };
 }
 

@@ -15,6 +15,7 @@ export type AvatarColor = (typeof AVATAR_COLORS)[number];
 
 export interface RoomRecord {
   expiresAt?: string | null;
+  everHadBill?: boolean;
   id: string;
   slug: string;
   title: string;

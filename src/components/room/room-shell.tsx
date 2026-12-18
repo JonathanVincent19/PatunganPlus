@@ -944,6 +944,8 @@ export function RoomShell({
             key={roomSnapshot.room.id}
             slug={roomSnapshot.room.slug}
             expiresAt={roomSnapshot.room.expiresAt}
+            everHadBill={roomSnapshot.room.everHadBill ?? (roomSnapshot.bills.length > 0)}
+            onExtended={() => showToast("Masa berlaku Room diperpanjang.")}
           />
         )}
         {demoMode ? (
