@@ -9,6 +9,8 @@
 # Next.js
 /.next/
 /.next-verify/
+/supabase/.temp/
+/supabase/.branches/
 /out/
 
 # Production

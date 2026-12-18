@@ -4,7 +4,7 @@ import { PGlite } from "@electric-sql/pglite";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 /**
- * Menjalankan migrasi 0001 sampai 0003 pada PostgreSQL in-memory (PGlite) untuk
+ * Menjalankan migrasi pada PostgreSQL in-memory (PGlite) untuk
  * memastikan batas keras database sama dengan batas di aplikasi.
  */
 const MIGRATIONS_DIR = path.resolve(process.cwd(), "supabase/migrations");
@@ -34,6 +34,7 @@ beforeAll(async () => {
   await db.exec(read("0001_initial_schema.sql").replace(/CREATE EXTENSION[^;]+;/, ""));
   await db.exec(read("0002_security_hardening.sql"));
   await db.exec(read("0003_hard_limits.sql"));
+  await db.exec(read("0004_room_retention.sql"));
 }, 60_000);
 
 afterAll(async () => {
@@ -190,5 +191,69 @@ describe("migrasi 0003_hard_limits", () => {
     await expect(
       save(billId, [item("a", 1000, 0, first), item("b", 2000, 1, first.toUpperCase())], 3000),
     ).rejects.toThrow(/DUPLICATE_ITEM_IDS/);
+  });
+});
+
+describe("retensi Room", () => {
+  const activate = () => db.exec(read("../operations/start-retention.sql"));
+  const expire = (id: string) =>
+    db.query("update rooms set expires_at = now() - interval '1 day' where id=$1", [id]);
+  const days = async (id: string) => (await db.query<{ days: number | null }>(
+    "select round(extract(epoch from expires_at-now())/86400)::int as days from rooms where id=$1",
+    [id],
+  )).rows[0]?.days;
+  const mark = async (id: string, emptyOnly = true) =>
+    (await db.query<{ ok: boolean }>("select begin_room_cleanup($1,$2) as ok", [id, emptyOnly])).rows[0]?.ok;
+
+  it("memberi masa tenggang sejak aktivasi dan mempertahankan riwayat struk", async () => {
+    const { roomId, payerId } = await createRoom("retensi-lama-001");
+    expect(await days(roomId)).toBeNull();
+    await activate();
+    expect(await days(roomId)).toBe(30);
+    await db.query("select record_room_activity($1)", [roomId]);
+    expect(await days(roomId)).toBe(30);
+    const next = await createRoom("retensi-baru-001");
+    expect(await days(next.roomId)).toBe(1);
+    await db.query("insert into bills(room_id,paid_by_participant_id,title) values ($1,$2,'T')",
+      [roomId, payerId]);
+    await db.query("delete from bills where room_id=$1", [roomId]);
+    await expire(roomId);
+    expect(await mark(roomId)).toBe(false);
+    await db.query("select record_room_activity($1)", [roomId]);
+    expect(await days(roomId)).toBe(30);
+  });
+
+  it("mengecek kembali klaim dan melindungi upload sampai waktunya habis", async () => {
+    await activate();
+    const { roomId, payerId } = await createRoom("retensi-klaim-001");
+    await expire(roomId);
+    await db.query("select hold_room_for_upload($1)", [roomId]);
+    expect(await mark(roomId)).toBe(false);
+    await db.query("update rooms set upload_hold_until=null where id=$1", [roomId]);
+    await db.query("insert into bills(room_id,paid_by_participant_id,title) values ($1,$2,'T')",
+      [roomId, payerId]);
+    expect(await days(roomId)).toBe(30);
+    await db.query("insert into bill_items(room_id,bill_id,name) select $1,id,'X' from bills where room_id=$1", [roomId]);
+    await expire(roomId);
+    await db.query("insert into item_claims(room_id,bill_item_id,participant_id) select $1,id,$2 from bill_items where room_id=$1", [roomId, payerId]);
+    expect(await mark(roomId, false)).toBe(false);
+    expect(await days(roomId)).toBe(30);
+    await expire(roomId);
+    expect(await mark(roomId, false)).toBe(true);
+    await expect(db.query("update item_claims set share_count=2 where room_id=$1", [roomId]))
+      .rejects.toThrow(/ROOM_UNAVAILABLE/);
+    expect(await mark(roomId, false)).toBe(true);
+    await db.query("delete from rooms where id=$1", [roomId]);
+    expect(await days(roomId)).toBeUndefined();
+  });
+
+  it("rollback aktivitas jika transaksi gagal", async () => {
+    await activate();
+    const { roomId } = await createRoom("retensi-batal-001");
+    await expire(roomId);
+    await db.exec("begin");
+    await db.query("update participants set name='Uji' where room_id=$1", [roomId]);
+    await db.exec("rollback");
+    expect(await mark(roomId)).toBe(true);
   });
 });

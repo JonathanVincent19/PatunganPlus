@@ -6,7 +6,8 @@
     "node": ">=22.12"
   },
   "scripts": {
-    "dev": "next dev",
+    "dev": "node scripts/local-supabase.mjs",
+    "rooms:cleanup": "node scripts/room-cleanup.mjs",
     "build": "next build",
     "start": "next start",
     "lint": "eslint .",

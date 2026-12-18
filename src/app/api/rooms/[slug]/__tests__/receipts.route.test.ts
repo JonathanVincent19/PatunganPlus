@@ -7,11 +7,12 @@ const mocks = vi.hoisted(() => ({
   getRoomBySlug: vi.fn(),
   prune: vi.fn(),
   upload: vi.fn(),
+  rpc: vi.fn(),
 }));
 
 vi.mock("server-only", () => ({}));
 vi.mock("@/lib/supabase/admin", () => ({
-  getSupabaseAdmin: () => ({ storage: { from: () => ({ upload: mocks.upload }) } }),
+  getSupabaseAdmin: () => ({ rpc: mocks.rpc, storage: { from: () => ({ upload: mocks.upload }) } }),
 }));
 vi.mock("@/lib/supabase/room-queries", () => ({ getRoomBySlug: mocks.getRoomBySlug }));
 vi.mock("@/lib/supabase/receipt-storage", () => ({
@@ -49,6 +50,15 @@ beforeEach(() => {
 });
 
 describe("POST /api/rooms/[slug]/receipts", () => {
+  it("menghentikan upload jika cleanup sudah mengunci Room", async () => {
+    mocks.getRoomBySlug.mockResolvedValueOnce({ ...ROOM, expiresAt: new Date().toISOString() });
+    mocks.rpc.mockResolvedValueOnce({ data: false, error: null });
+    const response = await POST(fakeRequest().request, context);
+    expect(response.status).toBe(410);
+    expect(mocks.rpc).toHaveBeenCalledWith("hold_room_for_upload", { p_room_id: ROOM.id });
+    expect(mocks.upload).not.toHaveBeenCalled();
+  });
+
   it("menolak body yang menyatakan ukuran terlalu besar tanpa membacanya", async () => {
     const { request, formData } = fakeRequest({ contentLength: MAX_UPLOAD_BODY_BYTES + 1 });
     const response = await POST(request, context);

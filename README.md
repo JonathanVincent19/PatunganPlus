@@ -90,29 +90,21 @@ Model ancaman lengkap ada di [THREAT-MODEL.md](THREAT-MODEL.md).
 
 ## Mulai Cepat
 
-Prasyarat: Node.js 22.12 atau lebih baru, sebuah proyek [Supabase](https://supabase.com), dan [API key Gemini](https://aistudio.google.com/apikey).
+Gunakan Node.js 22.12 atau lebih baru, Docker dan Supabase CLI. Ikuti [panduan lokal dan retensi](docs/ROOM-RETENTION.md) untuk profil Colima di Mac, aktivasi masa berlaku dan simulasi cleanup.
 
 ```bash
 git clone https://github.com/JonathanVincent19/PatunganPlus.git
 cd PatunganPlus
 npm install
-cp .env.example .env.local   # lalu isi nilainya
-```
-
-Siapkan database:
-
-1. Jalankan [`0001_initial_schema.sql`](supabase/migrations/0001_initial_schema.sql), [`0002_security_hardening.sql`](supabase/migrations/0002_security_hardening.sql), dan [`0003_hard_limits.sql`](supabase/migrations/0003_hard_limits.sql) di Supabase SQL Editor, berurutan.
-2. Pastikan bucket privat `receipts` ada (`public = false`, batas file 4 MB). Migrasi pertama sudah membuatnya.
-
-Jalankan:
-
-```bash
+supabase start
 npm run dev
 ```
 
 Buka <http://localhost:3000>, atau <http://localhost:3000/demo> untuk mencoba tanpa database.
 
 ### Environment variables
+
+Untuk development, `npm run dev` mengambil konfigurasi Supabase lokal langsung dari CLI. Untuk OCR lokal, set `LOCAL_GEMINI_API_KEY` khusus pengembangan di shell. Tabel berikut berlaku untuk deployment.
 
 | Variabel | Wajib | Keterangan |
 |---|---|---|

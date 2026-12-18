@@ -1,6 +1,6 @@
 export const ROOM_BROADCAST_EVENT = "room_updated" as const;
 
-export type RoomUpdateKind = "claim" | "bill" | "participant" | "settlement";
+export type RoomUpdateKind = "claim" | "bill" | "participant" | "settlement" | "retention";
 
 export interface RoomBroadcastPayload {
   kind: RoomUpdateKind;

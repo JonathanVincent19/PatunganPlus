@@ -67,6 +67,11 @@ export function useRoomRealtime(params: {
         method: "GET",
         cache: "no-store",
       });
+      if (response.status === 404 && requestId === latestRequestIdRef.current) {
+        const result = await response.json();
+        if (result?.code === "ROOM_NOT_FOUND") window.location.reload();
+        return;
+      }
       if (!response.ok) return;
 
       const body = (await response.json()) as

@@ -31,6 +31,7 @@ import { AvatarStack } from "@/components/room/avatar-stack";
 import { CreateRoomForm } from "@/components/room/create-room-form";
 import { IdentityBar, type QuickJoinPayload } from "@/components/room/identity-bar";
 import { ParticipantsSheet } from "@/components/room/participants-sheet";
+import { RoomExpiry } from "@/components/room/room-expiry";
 import { SettlementView } from "@/components/settlement/settlement-view";
 import { Button } from "@/components/ui/button";
 import { RupiahText } from "@/components/ui/rupiah-text";
@@ -938,6 +939,13 @@ export function RoomShell({
       </header>
 
       <main className="flex-1 space-y-4 px-4 py-4 pb-28">
+        {!demoMode && roomSnapshot.room.expiresAt && (
+          <RoomExpiry
+            key={roomSnapshot.room.id}
+            slug={roomSnapshot.room.slug}
+            expiresAt={roomSnapshot.room.expiresAt}
+          />
+        )}
         {demoMode ? (
           <div className="flex items-center justify-between gap-2.5 rounded-2xl border border-[#A7F3D0] bg-[#ECFDF5] px-3.5 py-2.5 text-xs text-[#047857]">
             <span className="min-w-0 leading-snug font-medium">

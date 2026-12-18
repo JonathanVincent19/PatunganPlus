@@ -116,6 +116,11 @@ export async function POST(
     const objectPath = `${room.id}/${randomUUID()}.${ext}`;
 
     const supabase = getSupabaseAdmin();
+    if (room.expiresAt) {
+      const hold = await supabase.rpc("hold_room_for_upload", { p_room_id: room.id });
+      if (hold.error) return jsonError(503, "UPLOAD_BUSY", "Coba unggah lagi sebentar.");
+      if (!hold.data) return jsonError(410, "ROOM_EXPIRED", "Room sudah kedaluwarsa.");
+    }
     const { error } = await supabase.storage
       .from(RECEIPT_BUCKET)
       .upload(objectPath, Buffer.from(bytes), {

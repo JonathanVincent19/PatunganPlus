@@ -20,7 +20,7 @@ export default function RoomNotFoundPage() {
             Room ini nggak ketemu.
           </h1>
           <p className="text-xs leading-relaxed text-[#5F5A52]">
-            Mungkin linknya kepotong. Minta link baru ke yang bikin room.
+            Room mungkin sudah kedaluwarsa atau tautannya kurang lengkap. Coba cek lagi tautannya.
           </p>
         </div>
 

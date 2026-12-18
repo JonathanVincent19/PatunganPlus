@@ -37,6 +37,7 @@
     "next-env.d.ts"
   ],
   "exclude": [
-    "node_modules"
+    "node_modules",
+    "marketing/promo-video-gemini/v03-three"
   ]
 }

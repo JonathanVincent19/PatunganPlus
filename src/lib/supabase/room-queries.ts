@@ -18,6 +18,8 @@ interface DbRoomRow {
   title: string;
   created_at: string;
   updated_at: string;
+  expires_at?: string | null;
+  cleanup_started_at?: string | null;
 }
 
 interface DbParticipantRow {
@@ -99,14 +101,15 @@ export async function getRoomBySlug(slug: string): Promise<RoomRecord | null> {
   const supabase = getSupabaseAdmin();
   const { data, error } = await supabase
     .from("rooms")
-    .select("id, slug, title, created_at, updated_at")
+    // Kompatibel dengan database sebelum 0004. Hanya field eksplisit di bawah masuk snapshot.
+    .select("*")
     .eq("slug", slug)
     .maybeSingle<DbRoomRow>();
 
   if (error) {
     throw new Error(`Gagal memuat Room: ${error.message}`);
   }
-  if (!data) {
+  if (!data || data.cleanup_started_at) {
     return null;
   }
 
@@ -116,6 +119,7 @@ export async function getRoomBySlug(slug: string): Promise<RoomRecord | null> {
     title: data.title,
     createdAt: data.created_at,
     updatedAt: data.updated_at,
+    expiresAt: data.expires_at ?? null,
   };
 }
 
