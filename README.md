@@ -164,3 +164,10 @@ Catatan: rate limiter bersifat in-memory per instance, jadi batasnya tidak dibag
 ## Mengganti Nama Merek
 
 Nama `Patungan+` terpusat di [`src/config/brand.ts`](src/config/brand.ts). Isi `NEXT_PUBLIC_BRAND_NAME` untuk mengganti tanpa mengubah kode, atau ubah nilai default, tagline, dan teks footer WhatsApp di file itu.
+
+### Edit struk dan pemisahan item
+
+- `/demo/struk/sebelum-lunas` mencontohkan lima peserta yang sudah memilih satu baris bersama. Coba **Pisahkan satu untuk saya** untuk melihat pembagian 4 + 1.
+- `/demo/struk/setelah-lunas` mencontohkan empat transfer yang sudah lunas. Edit **Service charge (Rp)** menjadi **50000** untuk melihat konfirmasi dan pemberitahuan. Kedua demo menyimpan perubahan di browser.
+
+Fitur untuk Room tersimpan memerlukan migrasi `0007_bill_edit_review.sql`. Pemisahan dan edit memeriksa revisi Room sebelum menyimpan. Pemberitahuan menampilkan pembayaran yang terdampak oleh perubahan terakhir yang memerlukan peninjauan.

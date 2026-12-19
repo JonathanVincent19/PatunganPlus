@@ -13,13 +13,18 @@ import {
   Trash2,
 } from "lucide-react";
 import { saveBillAction } from "@/actions/bill";
+import type { ActionResult } from "@/actions/types";
+import type { SaveBillInput } from "@/lib/validators/bill";
+import { splitItemPrices } from "@/lib/utils/bill-edit";
+import { SplitItemSheet } from "./split-item-sheet";
+import { PaidEditReview } from "./paid-edit-review";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { RupiahText } from "@/components/ui/rupiah-text";
 import { formatRupiah } from "@/lib/formatters/currency";
-import { MAX_ROUNDING_ABS, MAX_RUPIAH_FIELD } from "@/lib/validators/limits";
-import type { BillRecord, ParticipantRecord } from "@/lib/supabase/types";
+import { MAX_ITEMS_PER_BILL, MAX_ROUNDING_ABS, MAX_RUPIAH_FIELD } from "@/lib/validators/limits";
+import type { BillItemRecord, BillRecord, PaidTransferChange, ParticipantRecord } from "@/lib/supabase/types";
 import { computeBillTotals } from "@/lib/validators/bill";
 import type { OcrDraftBill, OcrValidationSummary } from "@/lib/validators/ocr";
 
@@ -33,6 +38,7 @@ interface DraftBillItem {
   totalPrice: number;
   isTotalOverridden: boolean;
   editingManualTotal: boolean;
+  splitOwners?: NonNullable<SaveBillInput["items"][number]["splitOwners"]>;
 }
 
 interface BillEditorFormProps {
@@ -46,6 +52,8 @@ interface BillEditorFormProps {
   onRescanRequest?: () => void;
   onViewExistingReceipt?: () => void;
   loadingExistingReceipt?: boolean;
+  expectedRevision?: string;
+  save?: (draft: SaveBillInput) => Promise<ActionResult<{ billId: string } | { paidChanges: PaidTransferChange[] }>>;
   getSenderClientId?: () => string | undefined;
   onSuccess: () => void;
   onCancel: () => void;
@@ -105,6 +113,8 @@ export function BillEditorForm({
   onViewExistingReceipt,
   loadingExistingReceipt,
   getSenderClientId,
+  expectedRevision,
+  save = saveBillAction,
   onSuccess,
   onCancel,
 }: BillEditorFormProps) {
@@ -172,6 +182,19 @@ export function BillEditorForm({
   const [showReceiptPreview, setShowReceiptPreview] = React.useState(false);
   const [localReceiptUrl, setLocalReceiptUrl] = React.useState<string | null>(null);
   const [isPending, setIsPending] = React.useState(false);
+  const [splitDraft, setSplitDraft] = React.useState<DraftBillItem | null>(null);
+  const [paidReview, setPaidReview] = React.useState<{ draft: SaveBillInput; changes: PaidTransferChange[] } | null>(null);
+  const [stale, setStale] = React.useState(false);
+  const asBillItem = (item: DraftBillItem): BillItemRecord => {
+    const stored = initialBill?.items.find((row) => row.id === item.id);
+    const id = item.id ?? item.localKey;
+    return {
+      ...item, id, billId: initialBill?.id ?? "", sortOrder: 0,
+      claims: item.splitOwners?.map((owner) => ({
+        ...owner, id: owner.participantId, billItemId: id, createdAt: "",
+      })) ?? stored?.claims ?? [],
+    };
+  };
   const [errorMessage, setErrorMessage] = React.useState<string | null>(null);
 
   React.useEffect(() => {
@@ -289,6 +312,7 @@ export function BillEditorForm({
         quantity: item.quantity,
         unitPrice: item.unitPrice,
         totalPrice: item.totalPrice,
+        splitOwners: item.splitOwners,
       }))
       .filter((item) => item.name.length > 0);
 
@@ -336,9 +360,10 @@ export function BillEditorForm({
         uploadedReceiptPath = uploadPayload.data.path;
       }
 
-      const result = await saveBillAction({
+      await submitDraft({
         roomSlug,
         billId: initialBill?.id,
+        expectedRevision,
         paidByParticipantId,
         title: cleanedTitle,
         receiptImagePath: uploadedReceiptPath,
@@ -350,20 +375,81 @@ export function BillEditorForm({
         senderClientId: getSenderClientId?.(),
       });
 
-      if (!result.ok) {
-        setErrorMessage(result.error);
-        setIsPending(false);
-        return;
-      }
-
-      setIsPending(false);
-      router.refresh();
-      onSuccess();
     } catch {
       setErrorMessage("Gagal menyimpan struk. Silakan coba lagi.");
       setIsPending(false);
     }
   };
+
+  async function submitDraft(draft: SaveBillInput) {
+    setErrorMessage(null);
+    setIsPending(true);
+    try {
+      const result = await save(draft);
+      if (!result.ok) {
+        setErrorMessage(result.error);
+        setStale(result.code === "BILL_EDIT_CONFLICT");
+      } else if ("paidChanges" in result.data) {
+        setPaidReview({ draft, changes: result.data.paidChanges });
+      } else {
+        router.refresh();
+        onSuccess();
+      }
+    } catch {
+      setErrorMessage("Gagal menyimpan struk. Silakan coba lagi.");
+    } finally {
+      setIsPending(false);
+    }
+  }
+
+  if (splitDraft) {
+    return (
+        <SplitItemSheet embedded item={asBillItem(splitDraft)} itemCount={items.length}
+          participants={expectedRevision ? participants : []}
+          close={() => setSplitDraft(null)}
+          confirm={async ({ separated, owners }) => {
+            const parts = splitItemPrices(splitDraft, separated, items.length);
+            if (!parts) return { ok: false, error: "Jumlah item melebihi batas struk." };
+            const weights = new Map(asBillItem(splitDraft).claims.map((claim) => [claim.participantId, claim.shareCount]));
+            setItems((current) => current.flatMap((row) => row.localKey !== splitDraft.localKey ? [row] :
+              parts.map((part, index) => ({
+                ...row, ...part,
+                id: index === 0 ? row.id : undefined,
+                localKey: index === 0 ? row.localKey : window.crypto.randomUUID(),
+                quantityInput: String(part.quantity),
+                isTotalOverridden: part.totalPrice !== part.unitPrice * part.quantity,
+                editingManualTotal: part.totalPrice !== part.unitPrice * part.quantity,
+                splitOwners: expectedRevision ? owners[index]?.map((participantId) => ({
+                  participantId, shareCount: index === 0 ? weights.get(participantId) ?? 1 : 1,
+                })) : undefined,
+              })),
+            ));
+            return { ok: true, data: {} };
+          }} />
+    );
+  }
+
+  if (paidReview) {
+    return (
+      <div className="space-y-3">
+        <h3 className="font-semibold">Pembayaran lunas terdampak</h3>
+        <PaidEditReview changes={paidReview.changes} participants={participants} />
+        <p className="text-sm text-[var(--ink-secondary)]">Peserta akan melihat perubahan ini di Room.</p>
+        {errorMessage && <p role="alert" className="text-sm text-[var(--owe)]">{errorMessage}</p>}
+        <div className="flex justify-end gap-2">
+          <Button variant="outline" disabled={isPending} onClick={() => stale ? onCancel() : setPaidReview(null)}>
+            {stale ? "Tutup" : "Kembali"}
+          </Button>
+          {!stale && (
+            <Button className="flex-1" disabled={isPending}
+              onClick={() => void submitDraft({ ...paidReview.draft, confirmPaidChanges: true })}>
+              {isPending ? "Menyimpan…" : "Simpan & beri tahu"}
+            </Button>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   const hasOcrWarnings = Boolean(
     ocrValidation &&
@@ -611,6 +697,11 @@ export function BillEditorForm({
                 </div>
               </div>
 
+              {item.quantity >= 2 && item.totalPrice > 0 && items.length < MAX_ITEMS_PER_BILL && (
+                <Button type="button" variant="ghost" disabled={isPending}
+                  onClick={() => setSplitDraft(item)}>Pisahkan item</Button>
+              )}
+
               {item.editingManualTotal ? (
                 <div className="space-y-1.5 border-t border-dashed border-[var(--border)] pt-2">
                   <div className="flex items-center justify-between gap-2">
@@ -798,7 +889,7 @@ export function BillEditorForm({
         <Button
           type="submit"
           className="flex-1"
-          disabled={isPending || isDiscountExceeded || isGrandTotalNegative}
+          disabled={stale || isPending || isDiscountExceeded || isGrandTotalNegative}
         >
           {isPending ? (
             <>

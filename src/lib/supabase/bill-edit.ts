@@ -1,0 +1,75 @@
+import "server-only";
+
+import type { ActionResult } from "@/actions/types";
+import { computeBillTotals, type SaveBillInput } from "@/lib/validators/bill";
+import { buildEditedBill, getPaidTransferChanges } from "@/lib/utils/bill-edit";
+import { getSupabaseAdmin } from "./admin";
+import type { BillRecord, PaidTransferChange, RoomSnapshot } from "./types";
+
+export const billEditConflict = {
+  ok: false, code: "BILL_EDIT_CONFLICT",
+  error: "Room berubah sejak kamu membuka struk. Periksa lagi sebelum menyimpan.",
+} as const;
+
+export type BillEditResult =
+  | { billId: string }
+  | { paidChanges: PaidTransferChange[] };
+
+export async function persistCheckedBill(
+  snapshot: RoomSnapshot,
+  bill: BillRecord,
+  draft: SaveBillInput,
+  owners = new Map<number, { participantId: string; shareCount: number }[]>(),
+): Promise<ActionResult<BillEditResult>> {
+  const revision = snapshot.room.billEditRevision;
+  if (!revision || revision !== draft.expectedRevision) return billEditConflict;
+  const participants = new Set(snapshot.participants.map((person) => person.id));
+  draft.items.forEach((item, position) => {
+    if (item.splitOwners) owners.set(position, item.splitOwners);
+  });
+  for (const group of owners.values()) {
+    if (new Set(group.map((claim) => claim.participantId)).size !== group.length ||
+        group.some((claim) => !participants.has(claim.participantId))) {
+      return { ok: false, error: "Pilihan peserta tidak valid untuk Room ini." };
+    }
+  }
+  const totals = computeBillTotals(draft);
+  const edited = buildEditedBill(bill, { ...draft, ...totals }, draft.items, owners);
+  const paidChanges = getPaidTransferChanges(snapshot, edited);
+  if (paidChanges.length && !draft.confirmPaidChanges) {
+    return { ok: true, data: { paidChanges } };
+  }
+
+  const { data, error } = await getSupabaseAdmin().rpc("edit_bill_checked", {
+    p_room_id: snapshot.room.id,
+    p_bill_id: bill.id,
+    p_revision: revision,
+    p_bill: {
+      title: draft.title,
+      payer: draft.paidByParticipantId,
+      receipt: draft.receiptImagePath ?? null,
+      subtotal: totals.subtotal,
+      tax: draft.taxAmount,
+      service: draft.serviceCharge,
+      discount: draft.discountAmount,
+      rounding: draft.roundingAdjustment,
+      grand_total: totals.grandTotal,
+    },
+    p_items: draft.items.map((item, index) => ({
+      id: item.id ?? null,
+      name: item.name,
+      quantity: item.quantity,
+      unit_price: item.unitPrice,
+      total_price: item.totalPrice,
+      sort_order: index,
+    })),
+    p_claims: Array.from(owners, ([position, group]) => ({ position, owners: group })),
+    p_notice: paidChanges.length ? paidChanges : null,
+  });
+
+  if (error?.message === "BILL_EDIT_CONFLICT" || error?.code === "40P01") return billEditConflict;
+  if (error || typeof data !== "string") {
+    return { ok: false, code: "DB_ERROR", error: "Gagal menyimpan perubahan struk." };
+  }
+  return { ok: true, data: { billId: data } };
+}

@@ -8,6 +8,8 @@ import {
   Check,
   CheckCircle2,
   ChevronLeft,
+  ChevronRight,
+  RotateCcw,
   ImageIcon,
   Loader2,
   Pencil,
@@ -15,11 +17,15 @@ import {
   Share2,
   Trash2,
 } from "lucide-react";
-import { deleteBillAction, getReceiptSignedUrlAction } from "@/actions/bill";
+import { deleteBillAction, getReceiptSignedUrlAction, splitBillItemAction } from "@/actions/bill";
 import { setItemClaimAction } from "@/actions/claim";
 import { upsertParticipantAction } from "@/actions/participant";
 import { toggleSettlementPaidAction } from "@/actions/settlement";
 import { BillEditorForm } from "@/components/bill/bill-editor-form";
+import type { ActionResult } from "@/actions/types";
+import type { BillEditResult } from "@/lib/supabase/bill-edit";
+import { PaidEditReview } from "@/components/bill/paid-edit-review";
+import { SplitItemSheet } from "@/components/bill/split-item-sheet";
 import { ClaimableItemCard } from "@/components/bill/claimable-item-card";
 import {
   ReceiptUploadSheet,
@@ -41,16 +47,19 @@ import { useRoomRealtime } from "@/hooks/use-room-realtime";
 import {
   calculateRoomBalances,
   formatWhatsAppSummary,
-  type EngineBill,
   type SimplifiedTransfer,
 } from "@/lib/engine";
 import {
   AVATAR_COLORS,
   type AvatarColor,
   type BillRecord,
+  type BillItemRecord,
   type ParticipantRecord,
   type RoomSnapshot,
 } from "@/lib/supabase/types";
+import { computeBillTotals, type SaveBillInput, type SplitBillItemInput } from "@/lib/validators/bill";
+import { MAX_ITEMS_PER_BILL } from "@/lib/validators/limits";
+import { buildEditedBill, getPaidTransferChanges, splitItemPrices, toEngineBills } from "@/lib/utils/bill-edit";
 import { cn } from "@/lib/utils";
 import { applyOptimisticClaim } from "@/lib/utils/optimistic-claims";
 import { applyOptimisticSettlementToggle } from "@/lib/utils/optimistic-settlements";
@@ -63,36 +72,14 @@ import { loadRoomHost, loadRoomIdentity, saveRoomIdentity } from "@/lib/utils/ro
 
 type RoomTab = "bills" | "participants" | "summary";
 
-function toEngineBills(bills: BillRecord[]): EngineBill[] {
-  return bills.map((bill) => ({
-    id: bill.id,
-    title: bill.title,
-    paidByParticipantId: bill.paidByParticipantId,
-    subtotal: bill.subtotal,
-    taxAmount: bill.taxAmount,
-    serviceCharge: bill.serviceCharge,
-    discountAmount: bill.discountAmount,
-    roundingAdjustment: bill.roundingAdjustment,
-    grandTotal: bill.grandTotal,
-    items: bill.items.map((item) => ({
-      id: item.id,
-      name: item.name,
-      quantity: item.quantity,
-      totalPrice: item.totalPrice,
-      claims: item.claims.map((claim) => ({
-        participantId: claim.participantId,
-        shareCount: claim.shareCount,
-      })),
-    })),
-  }));
-}
-
 export function RoomShell({
   snapshot,
   demoMode = false,
+  billEditDemoMode = false,
 }: {
   snapshot: RoomSnapshot;
   demoMode?: boolean;
+  billEditDemoMode?: boolean;
 }) {
   const router = useRouter();
   const [roomSnapshot, setRoomSnapshot] = React.useState<RoomSnapshot>(snapshot);
@@ -116,6 +103,12 @@ export function RoomShell({
 
   const [billSheetOpen, setBillSheetOpen] = React.useState(false);
   const [billSheetStep, setBillSheetStep] = React.useState<"upload" | "editor">("upload");
+  const [editingRevision, setEditingRevision] = React.useState<string>();
+  const [splitTarget, setSplitTarget] = React.useState<{
+    item: BillItemRecord; bill: BillRecord; revision: string;
+  } | null>(null);
+  const [demoLoaded, setDemoLoaded] = React.useState(false);
+  const [noticeOpen, setNoticeOpen] = React.useState(false);
   const [editingBill, setEditingBill] = React.useState<BillRecord | null>(null);
   const [ocrDraftState, setOcrDraftState] = React.useState<OcrReadyPayload | null>(null);
   const [confirmDeleteBillId, setConfirmDeleteBillId] = React.useState<string | null>(null);
@@ -130,7 +123,27 @@ export function RoomShell({
     setRoomSnapshot(snapshot);
   }, [snapshot]);
 
-  const { status: realtimeStatus, getClientId, syncNow } = useRoomRealtime({
+  const demoStorageKey = `patungan-demo-bill-edit:v2:${snapshot.room.slug}`;
+  React.useEffect(() => {
+    if (!billEditDemoMode) return;
+    function loadDemo() {
+      try {
+        const saved = window.localStorage.getItem(demoStorageKey);
+        setRoomSnapshot(saved ? JSON.parse(saved) as RoomSnapshot : snapshot);
+      } catch {
+        setRoomSnapshot(snapshot);
+      }
+    }
+    loadDemo();
+    setDemoLoaded(true);
+    function syncDemo(event: StorageEvent) {
+      if (event.key === demoStorageKey) loadDemo();
+    }
+    window.addEventListener("storage", syncDemo);
+    return () => window.removeEventListener("storage", syncDemo);
+  }, [billEditDemoMode, demoStorageKey, snapshot]);
+
+  const { status: realtimeStatus, getClientId, syncNow, scheduleDebouncedSync } = useRoomRealtime({
     roomId: roomSnapshot.room.id,
     roomSlug: roomSnapshot.room.slug,
     enabled: !demoMode,
@@ -211,6 +224,18 @@ export function RoomShell({
       roomSnapshot.bills.find((b) => b.id === selectedBillId) ?? roomSnapshot.bills[0] ?? null,
     [roomSnapshot.bills, selectedBillId],
   );
+
+  const itemNumbers = React.useMemo(() => {
+    const groups = new Map<string, string[]>();
+    for (const item of activeBill?.items ?? []) {
+      const key = item.name.trim().toLowerCase();
+      const group = groups.get(key) ?? [];
+      group.push(item.id);
+      groups.set(key, group);
+    }
+    return new Map(Array.from(groups.values()).filter((group) => group.length > 1)
+      .flatMap((group) => group.map((id, index) => [id, index + 1] as const)));
+  }, [activeBill]);
 
   const { settlementResult, settlementCalcFailed } = React.useMemo(() => {
     const engineParticipants = roomSnapshot.participants.map((p) => ({
@@ -333,6 +358,8 @@ export function RoomShell({
           }),
         }));
         setActionError(result.error);
+      } else if (roomSnapshot.room.billEditRevision) {
+        scheduleDebouncedSync();
       }
     } catch {
       setRoomSnapshot((prev) => ({
@@ -556,6 +583,7 @@ export function RoomShell({
     try {
       const result = await toggleSettlementPaidAction({
         roomSlug: roomSnapshot.room.slug,
+        expectedRevision: roomSnapshot.room.billEditRevision,
         actorParticipantId: activeParticipant.id,
         fromParticipantId: transfer.fromParticipantId,
         toParticipantId: transfer.toParticipantId,
@@ -567,6 +595,7 @@ export function RoomShell({
       if (!result.ok) {
         setRoomSnapshot((prev) => ({ ...prev, settlements: previousSettlements }));
         setActionError(result.error);
+        if (result.code === "BILL_EDIT_CONFLICT") await syncNow();
         return;
       }
 
@@ -588,6 +617,7 @@ export function RoomShell({
             : [...prev.settlements, result.data],
         };
       });
+      await syncNow();
       showToast(nextIsPaid ? "Transfer ditandai lunas." : "Status lunas dibatalkan.");
     } catch {
       setRoomSnapshot((prev) => ({ ...prev, settlements: previousSettlements }));
@@ -735,11 +765,62 @@ export function RoomShell({
     }
   };
 
+  function saveDemoBill(draft: SaveBillInput): ActionResult<BillEditResult> {
+    const bill = roomSnapshot.bills.find((row) => row.id === draft.billId);
+    if (!bill || draft.expectedRevision !== roomSnapshot.room.billEditRevision) {
+      return { ok: false, code: "BILL_EDIT_CONFLICT", error: "Room berubah. Buka lagi struknya." };
+    }
+    const items = draft.items.map((item) => ({ ...item, id: item.id ?? window.crypto.randomUUID() }));
+    const owners = new Map(items.flatMap((item, index) =>
+      item.splitOwners ? [[index, item.splitOwners] as const] : []));
+    const edited = buildEditedBill(bill, { ...draft, ...computeBillTotals(draft) }, items, owners);
+    const changes = getPaidTransferChanges(roomSnapshot, edited);
+    if (changes.length > 0 && !draft.confirmPaidChanges) {
+      return { ok: true, data: { paidChanges: changes } };
+    }
+    const updated: RoomSnapshot = {
+      ...roomSnapshot,
+      bills: roomSnapshot.bills.map((row) => row.id === edited.id ? edited : row),
+      room: {
+        ...roomSnapshot.room,
+        billEditRevision: window.crypto.randomUUID(),
+        billEditNotice: changes.length ? {
+          id: window.crypto.randomUUID(), createdAt: new Date().toISOString(), title: bill.title, transfers: changes,
+        } : roomSnapshot.room.billEditNotice,
+      },
+    };
+    setRoomSnapshot(updated);
+    try {
+      window.localStorage.setItem(demoStorageKey, JSON.stringify(updated));
+    } catch {
+      // Mode contoh tetap dapat digunakan tanpa penyimpanan browser.
+    }
+    return { ok: true, data: { billId: edited.id } };
+  }
+
+  async function splitDemoBill(draft: SplitBillItemInput): Promise<ActionResult<BillEditResult>> {
+    const bill = roomSnapshot.bills.find((row) => row.id === draft.billId);
+    const item = bill?.items.find((row) => row.id === draft.itemId);
+    const parts = item && bill ? splitItemPrices(item, draft.separated, bill.items.length) : null;
+    if (!bill || !item || !parts) return { ok: false, error: "Item tidak bisa dipisah." };
+    return saveDemoBill({
+      ...bill, ...draft,
+      items: bill.items.flatMap<SaveBillInput["items"][number]>((row) => row.id !== item.id ? [row] : parts.map((part, index) => ({
+        ...part, name: row.name, id: index === 0 ? row.id : undefined,
+        splitOwners: draft.owners[index]?.map((participantId) => ({
+          participantId,
+          shareCount: (index === 0 ? row.claims.find((claim) => claim.participantId === participantId)?.shareCount : 1) ?? 1,
+        })),
+      }))),
+    });
+  }
+
   const handleOpenEditBill = (bill: BillRecord) => {
-    if (demoMode) {
+    if (demoMode && !billEditDemoMode) {
       openDemoCreateSheet("Edit struk dan simpan perubahan tersedia di room asli.");
       return;
     }
+    setEditingRevision(roomSnapshot.room.billEditRevision);
     setEditingBill(bill);
     setOcrDraftState(null);
     setBillSheetStep("editor");
@@ -948,21 +1029,49 @@ export function RoomShell({
             onExtended={() => showToast("Masa berlaku Room diperpanjang.")}
           />
         )}
-        {demoMode ? (
-          <div className="flex items-center justify-between gap-2.5 rounded-2xl border border-[#A7F3D0] bg-[#ECFDF5] px-3.5 py-2.5 text-xs text-[#047857]">
-            <span className="min-w-0 leading-snug font-medium">
-              Mode contoh interaktif — coba tap menu di struk dan lihat hitungannya langsung
+        {demoMode && (
+          <div className="flex items-center gap-2 rounded-2xl border border-[#A7F3D0] bg-[var(--primary-tint)] px-3 py-2 text-xs text-[var(--primary)]">
+            <span className="min-w-0 flex-1 leading-snug font-medium">
+              {!billEditDemoMode
+                ? "Mode contoh interaktif — coba tap menu di struk dan lihat hitungannya langsung"
+                : roomSnapshot.room.billEditNotice
+                  ? "Contoh setelah lunas"
+                  : snapshot.settlements.length > 0
+                    ? "Contoh lunas · Edit biaya layanan jadi Rp50.000, lalu simpan."
+                    : "Contoh · Ketuk Pisahkan item, lalu Pisahkan satu untuk saya."}
             </span>
-            <Button
-              type="button"
-              size="sm"
-              onClick={() => openDemoCreateSheet()}
-              className="shrink-0"
-            >
+            {billEditDemoMode && demoLoaded && (
+              <Button variant="ghost" size="icon" aria-label="Ulangi contoh" title="Ulangi contoh"
+                className="shrink-0 text-[var(--primary)] hover:bg-[var(--primary-soft)]"
+                onClick={() => {
+                  try { window.localStorage.removeItem(demoStorageKey); } catch { /* Simulasi lokal. */ }
+                  setRoomSnapshot(snapshot);
+                }}>
+                <RotateCcw aria-hidden />
+              </Button>
+            )}
+            <Button type="button" size="sm" onClick={() => openDemoCreateSheet()} className="shrink-0">
               Bikin room asli
             </Button>
           </div>
-        ) : null}
+        )}
+
+        {roomSnapshot.room.billEditNotice && (
+          <div role="status">
+            <button type="button" onClick={() => setNoticeOpen(true)}
+              className="flex min-h-11 w-full cursor-pointer items-center gap-3 rounded-xl border border-[var(--warning-border)] bg-[var(--warning-soft)] px-3 py-2.5 text-left focus-visible:ring-2 focus-visible:ring-[var(--ring)]">
+              <AlertCircle aria-hidden className="size-5 shrink-0 text-[var(--warning)]" />
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-sm font-semibold">{roomSnapshot.room.billEditNotice.title} diperbarui</span>
+                <span className="block text-xs leading-5 text-[var(--ink-secondary)]">
+                  {roomSnapshot.room.billEditNotice.transfers.length} transfer lunas perlu ditinjau
+                </span>
+              </span>
+              <span className="sr-only">Lihat perubahan</span>
+              <ChevronRight aria-hidden className="size-4 shrink-0" />
+            </button>
+          </div>
+        )}
 
         {settlementCalcFailed ? (
           <div
@@ -1181,15 +1290,27 @@ export function RoomShell({
 
                     <div>
                       {activeBill.items.map((item) => (
-                        <ClaimableItemCard
-                          key={item.id}
-                          item={item}
-                          participantMap={participantMap}
-                          totalParticipantsCount={roomSnapshot.participants.length}
-                          activeParticipantId={activeParticipant?.id ?? null}
-                          isHighlighted={highlightedItemId === item.id}
-                          onSetClaim={handleSetClaim}
-                        />
+                        <div key={item.id}>
+                          <ClaimableItemCard
+                            item={item}
+                            itemNumber={itemNumbers.get(item.id)}
+                            participantMap={participantMap}
+                            totalParticipantsCount={roomSnapshot.participants.length}
+                            activeParticipantId={activeParticipant?.id ?? null}
+                            isHighlighted={highlightedItemId === item.id}
+                            onSetClaim={handleSetClaim}
+                          />
+                          {item.quantity >= 2 && item.totalPrice > 0 && activeBill.items.length < MAX_ITEMS_PER_BILL &&
+                            (billEditDemoMode || !demoMode) && roomSnapshot.room.billEditRevision && (
+                            <Button variant="ghost" size="sm" type="button"
+                              onClick={() => {
+                                const revision = roomSnapshot.room.billEditRevision;
+                                if (revision) setSplitTarget({ item, bill: activeBill, revision });
+                              }}>
+                              Pisahkan item
+                            </Button>
+                          )}
+                        </div>
                       ))}
                     </div>
 
@@ -1388,6 +1509,32 @@ export function RoomShell({
         )}
       </footer>
 
+      {splitTarget && (
+        <SplitItemSheet
+          item={splitTarget.item} bill={splitTarget.bill} activeParticipantId={activeParticipantId}
+          itemCount={splitTarget.bill.items.length} participants={roomSnapshot.participants}
+          close={() => setSplitTarget(null)}
+          confirm={async (selection, confirmed) => {
+            const draft = {
+              ...selection, roomSlug: roomSnapshot.room.slug, billId: splitTarget.bill.id,
+              itemId: splitTarget.item.id, expectedRevision: splitTarget.revision,
+              confirmPaidChanges: confirmed, senderClientId: getClientId(),
+            };
+            const result = await (billEditDemoMode ? splitDemoBill(draft) : splitBillItemAction(draft));
+            if (!result.ok || "billId" in result.data) {
+              if (!demoMode) await syncNow();
+              if (result.ok) showToast("Item sudah dipisah.");
+            }
+            return result;
+          }}
+        />
+      )}
+      {noticeOpen && roomSnapshot.room.billEditNotice && (
+        <BottomSheet open onClose={() => setNoticeOpen(false)} title="Perubahan pembayaran">
+          <PaidEditReview changes={roomSnapshot.room.billEditNotice.transfers} participants={roomSnapshot.participants} />
+        </BottomSheet>
+      )}
+
       <BottomSheet
         open={billSheetOpen}
         onClose={handleCloseBillSheet}
@@ -1430,6 +1577,8 @@ export function RoomShell({
             participants={roomSnapshot.participants}
             defaultPayerId={activeParticipant?.id ?? null}
             initialBill={editingBill}
+            expectedRevision={editingBill ? editingRevision : undefined}
+            save={billEditDemoMode ? async (draft) => saveDemoBill(draft) : undefined}
             ocrDraft={ocrDraftState?.draft ?? null}
             ocrValidation={ocrDraftState?.validation ?? null}
             pendingReceiptFile={ocrDraftState?.receiptFile ?? null}
@@ -1450,9 +1599,12 @@ export function RoomShell({
             loadingExistingReceipt={loadingReceiptUrl}
             onSuccess={() => {
               handleCloseBillSheet();
-              void syncNow();
+              if (!demoMode) void syncNow();
             }}
-            onCancel={handleCloseBillSheet}
+            onCancel={() => {
+              handleCloseBillSheet();
+              if (!demoMode) void syncNow();
+            }}
           />
         )}
       </BottomSheet>

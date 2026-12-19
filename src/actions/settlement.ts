@@ -75,7 +75,16 @@ export async function toggleSettlementPaidAction(
     }
 
     const supabase = getSupabaseAdmin();
-    const { data, error } = await supabase
+    const { data, error } = room.billEditRevision
+      ? await supabase.rpc("mark_payment_checked", {
+        p_room_id: room.id,
+        p_revision: parsed.data.expectedRevision ?? null,
+        p_from: parsed.data.fromParticipantId,
+        p_to: parsed.data.toParticipantId,
+        p_amount: parsed.data.amount,
+        p_paid: parsed.data.isPaid,
+      }).single<DbSettlementRow>()
+      : await supabase
       .from("settlements")
       .upsert(
         {
@@ -93,6 +102,9 @@ export async function toggleSettlementPaidAction(
       .select("id, room_id, from_participant_id, to_participant_id, amount, is_paid, paid_at, updated_at")
       .single<DbSettlementRow>();
 
+    if (error?.message === "BILL_EDIT_CONFLICT") {
+      return { ok: false, code: "BILL_EDIT_CONFLICT", error: "Ringkasan berubah. Cek nominal terbaru sebelum menandai lunas." };
+    }
     if (error || !data) {
       return {
         ok: false,

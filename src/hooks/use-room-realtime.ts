@@ -30,6 +30,7 @@ export function useRoomRealtime(params: {
   status: RealtimeConnectionStatus;
   getClientId: () => string | undefined;
   syncNow: () => Promise<void>;
+  scheduleDebouncedSync: () => void;
 } {
   const { roomId, roomSlug, enabled = true, onSnapshot } = params;
   const [status, setStatus] = React.useState<RealtimeConnectionStatus>("connecting");
@@ -178,5 +179,5 @@ export function useRoomRealtime(params: {
 
   const getClientId = React.useCallback(() => clientIdRef.current, []);
 
-  return { status, getClientId, syncNow };
+  return { status, getClientId, syncNow, scheduleDebouncedSync };
 }

@@ -37,6 +37,7 @@ beforeAll(async () => {
   await db.exec(read("0004_room_retention.sql"));
   await db.exec(read("0005_short_room_removals.sql"));
   await db.exec(read("0006_limit_initial_room_cleanup.sql"));
+  await db.exec(read("0007_bill_edit_review.sql"));
 }, 60_000);
 
 afterAll(async () => {
@@ -292,5 +293,80 @@ describe("retensi Room", () => {
     expect(await removed("retensi-pendek-notice")).toBe(false);
     await db.exec("select prune_room_removal_notices()");
     expect((await db.query("select * from short_room_removals")).rows).toHaveLength(0);
+  });
+});
+
+
+describe("migrasi 0007_bill_edit_review", () => {
+  it("menolak revisi basi dan menyimpan pemisahan, klaim, serta pemberitahuan secara atomik", async () => {
+    const { roomId, payerId } = await createRoom("room-edit-checked");
+    const getRevision = async () => (await db.query<{ bill_edit_revision: string }>(
+      "select bill_edit_revision from rooms where id = $1", [roomId],
+    )).rows[0]!.bill_edit_revision;
+
+    const billData = {
+      payer: payerId, title: "Makan bersama", subtotal: 250001, tax: 0,
+      service: 0, discount: 0, rounding: 0, grand_total: 250001,
+    };
+    const bill = await db.query<{ id: string }>(`
+      select save_bill_atomic($1, null, $2, 'Makan bersama', null, 250001, 0, 0, 0, 0, 250001,
+        '[{"name":"Ayam","quantity":5,"unit_price":50000,"total_price":250001,"sort_order":0}]')
+        as id`, [roomId, payerId]);
+    const billId = bill.rows[0]!.id;
+    const itemId = (await db.query<{ id: string }>(
+      "select id from bill_items where bill_id = $1", [billId],
+    )).rows[0]!.id;
+    const stale = await getRevision();
+    await db.query("insert into item_claims(room_id,bill_item_id,participant_id,share_count) values ($1,$2,$3,1)", [
+      roomId, itemId, payerId,
+    ]);
+    const items = [
+      { id: itemId, name: "Ayam", quantity: 4, unit_price: 50000, total_price: 200000, sort_order: 0 },
+      { name: "Ayam", quantity: 1, unit_price: 50001, total_price: 50001, sort_order: 1 },
+    ];
+    const assignments = [{ position: 0, owners: [] }, {
+      position: 1, owners: [{ participantId: payerId, shareCount: 1 }],
+    }];
+    const notice = [{ fromId: payerId, toId: "demo", paidAmount: 50000, nextAmount: null }];
+    const edit = (revision: string, claims = assignments) => db.query(
+      "select edit_bill_checked($1,$2,$3,$4::jsonb,$5::jsonb,$6::jsonb,$7::jsonb)",
+      [roomId, billId, revision, JSON.stringify(billData), JSON.stringify(items), JSON.stringify(claims), JSON.stringify(notice)],
+    );
+    await expect(edit(stale)).rejects.toThrow(/BILL_EDIT_CONFLICT/);
+    const revision = await getRevision();
+    await expect(edit(revision, [{ position: 1, owners: [{ participantId: FILE_UUID, shareCount: 1 }] }]))
+      .rejects.toThrow(/INVALID_SPLIT_OWNERS/);
+    expect(await getRevision()).toBe(revision);
+    await edit(revision);
+    await expect(edit(revision)).rejects.toThrow(/BILL_EDIT_CONFLICT/);
+
+    const rows = await db.query(`
+      select i.quantity, i.total_price::int, c.participant_id
+      from bill_items i left join item_claims c on c.bill_item_id = i.id
+      where i.bill_id = $1 order by i.sort_order`, [billId]);
+    expect(rows.rows).toEqual([
+      { quantity: 4, total_price: 200000, participant_id: null },
+      { quantity: 1, total_price: 50001, participant_id: payerId },
+    ]);
+    const result = await db.query<{ title: string; transfers: unknown }>(
+      "select bill_edit_notice->>'title' as title, bill_edit_notice->'transfers' as transfers from rooms where id = $1",
+      [roomId],
+    );
+    expect(result.rows).toEqual([{ title: "Makan bersama", transfers: notice }]);
+    const recipient = (await db.query<{ id: string }>(
+      "insert into participants(room_id,name) values ($1,'B') returning id", [roomId],
+    )).rows[0]!.id;
+    const mark = (revision: string) => db.query(
+      "select (mark_payment_checked($1,$2,$3,$4,50000,true)).is_paid as paid",
+      [roomId, revision, payerId, recipient],
+    );
+    await expect(mark(revision)).rejects.toThrow(/BILL_EDIT_CONFLICT/);
+    expect((await mark(await getRevision())).rows).toEqual([{ paid: true }]);
+
+    const privileges = await db.query<{ anonymous: boolean; backend: boolean }>(`
+      select has_function_privilege('anon','edit_bill_checked(uuid,uuid,uuid,jsonb,jsonb,jsonb,jsonb)','execute') as anonymous,
+        has_function_privilege('service_role','edit_bill_checked(uuid,uuid,uuid,jsonb,jsonb,jsonb,jsonb)','execute') as backend
+    `);
+    expect(privileges.rows).toEqual([{ anonymous: false, backend: true }]);
   });
 });

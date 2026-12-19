@@ -14,6 +14,8 @@ export const AVATAR_COLORS = [
 export type AvatarColor = (typeof AVATAR_COLORS)[number];
 
 export interface RoomRecord {
+  billEditRevision?: string;
+  billEditNotice?: BillEditNotice | null;
   expiresAt?: string | null;
   everHadBill?: boolean;
   id: string;
@@ -86,4 +88,18 @@ export interface RoomSnapshot {
   participants: ParticipantRecord[];
   bills: BillRecord[];
   settlements: SettlementRecord[];
+}
+
+export interface PaidTransferChange {
+  fromId: string;
+  toId: string;
+  paidAmount: number;
+  nextAmount: number | null;
+}
+
+export interface BillEditNotice {
+  id: string;
+  title: string;
+  createdAt: string;
+  transfers: PaidTransferChange[];
 }

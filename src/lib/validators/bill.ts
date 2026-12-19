@@ -9,6 +9,7 @@ import {
 import {
   MAX_BILL_GRAND_TOTAL,
   MAX_ITEMS_PER_BILL,
+  MAX_PARTICIPANTS_PER_ROOM,
   MAX_ROUNDING_ABS,
   MAX_RUPIAH_FIELD,
 } from "./limits";
@@ -40,6 +41,10 @@ export const billItemInputSchema = z.object({
     .max(999, "Kuantitas item maksimal 999."),
   unitPrice: rupiahNonNegativeSchema.max(MAX_RUPIAH_FIELD, MAX_RUPIAH_MESSAGE),
   totalPrice: rupiahNonNegativeSchema.max(MAX_RUPIAH_FIELD, MAX_RUPIAH_MESSAGE),
+  splitOwners: z.array(z.object({
+    participantId: uuidSchema,
+    shareCount: z.number().int().min(1).max(99),
+  })).max(MAX_PARTICIPANTS_PER_ROOM).optional(),
 });
 
 export const saveBillSchema = z
@@ -64,6 +69,8 @@ export const saveBillSchema = z
       .min(1, "Struk wajib memiliki minimal 1 item.")
       .max(MAX_ITEMS_PER_BILL, `Maksimal ${MAX_ITEMS_PER_BILL} item per struk.`),
     senderClientId: senderClientIdSchema,
+    expectedRevision: uuidSchema.optional(),
+    confirmPaidChanges: z.boolean().optional(),
   })
   .superRefine((data, ctx) => {
     const seenItemIds = new Set<string>();
@@ -162,3 +169,15 @@ export type BillItemInput = z.input<typeof billItemInputSchema>;
 export type SaveBillInput = z.input<typeof saveBillSchema>;
 export type DeleteBillInput = z.input<typeof deleteBillSchema>;
 export type GetReceiptSignedUrlInput = z.input<typeof getReceiptSignedUrlSchema>;
+
+export const splitBillItemSchema = z.object({
+  roomSlug: roomSlugSchema,
+  billId: uuidSchema,
+  itemId: uuidSchema,
+  separated: z.union([z.number().int().min(1).max(998), z.literal("all")]),
+  owners: z.array(z.array(uuidSchema).max(MAX_PARTICIPANTS_PER_ROOM)).min(2).max(MAX_ITEMS_PER_BILL),
+  expectedRevision: uuidSchema,
+  confirmPaidChanges: z.boolean().optional(),
+  senderClientId: senderClientIdSchema,
+});
+export type SplitBillItemInput = z.input<typeof splitBillItemSchema>;

@@ -9,6 +9,7 @@ import {
   assertBillInRoom,
   assertParticipantInRoom,
   getRoomBySlug,
+  getRoomSnapshotBySlug,
 } from "@/lib/supabase/room-queries";
 import {
   computeBillTotals,
@@ -16,18 +17,22 @@ import {
   getReceiptSignedUrlSchema,
   isReceiptPathForRoom,
   saveBillSchema,
+  splitBillItemSchema,
+  type SplitBillItemInput,
   type DeleteBillInput,
   type GetReceiptSignedUrlInput,
   type SaveBillInput,
 } from "@/lib/validators/bill";
 
+import { billEditConflict, persistCheckedBill, type BillEditResult } from "@/lib/supabase/bill-edit";
+import { splitItemPrices } from "@/lib/utils/bill-edit";
 import { MAX_BILLS_PER_ROOM } from "@/lib/validators/limits";
 const RECEIPT_BUCKET = "receipts";
 const SIGNED_URL_EXPIRES_SECONDS = 900; // 15 menit
 
 export async function saveBillAction(
   input: SaveBillInput,
-): Promise<ActionResult<{ billId: string }>> {
+): Promise<ActionResult<BillEditResult>> {
   const parsed = saveBillSchema.safeParse(input);
   if (!parsed.success) {
     return {
@@ -80,6 +85,19 @@ export async function saveBillAction(
           error: "Path lampiran foto struk tidak valid untuk Room ini.",
         };
       }
+    }
+
+    if (!room.billEditRevision && parsed.data.expectedRevision) return billEditConflict;
+    if (parsed.data.billId && room.billEditRevision) {
+      const snapshot = await getRoomSnapshotBySlug(room.slug, true);
+      const bill = snapshot?.bills.find((entry) => entry.id === parsed.data.billId);
+      if (!snapshot || !bill) return billEditConflict;
+      const result = await persistCheckedBill(snapshot, bill, parsed.data);
+      if (result.ok && "billId" in result.data) {
+        await broadcastRoomUpdate(room.id, "bill", parsed.data.senderClientId);
+        revalidatePath(`/room/${room.slug}`);
+      }
+      return result;
     }
 
     const { subtotal, grandTotal } = computeBillTotals(parsed.data);
@@ -149,12 +167,65 @@ export async function saveBillAction(
       ok: true,
       data: { billId: savedBillId },
     };
-  } catch {
+  } catch (error) {
+    if (error instanceof Error && error.message === "BILL_EDIT_CONFLICT") return billEditConflict;
     return {
       ok: false,
       code: "SERVER_ERROR",
       error: "Terjadi kesalahan server saat menyimpan struk.",
     };
+  }
+}
+
+export async function splitBillItemAction(
+  input: SplitBillItemInput,
+): Promise<ActionResult<BillEditResult>> {
+  const parsed = splitBillItemSchema.safeParse(input);
+  if (!parsed.success) {
+    return { ok: false, code: "VALIDATION_ERROR", error: formatZodError(parsed.error) };
+  }
+
+  const draft = parsed.data;
+  try {
+    const room = await getRoomBySlug(draft.roomSlug);
+    if (!room || room.billEditRevision !== draft.expectedRevision) return billEditConflict;
+    const rateLimited = await checkActionRateLimit("bill", room.id);
+    if (rateLimited) return rateLimited;
+    const snapshot = await getRoomSnapshotBySlug(room.slug, true);
+    const bill = snapshot?.bills.find((candidate) => candidate.id === draft.billId);
+    const index = bill?.items.findIndex((item) => item.id === draft.itemId) ?? -1;
+    const item = bill?.items[index];
+    if (!snapshot || !bill || !item) return billEditConflict;
+
+    const parts = splitItemPrices(item, draft.separated, bill.items.length);
+    const participants = new Set(snapshot.participants.map((participant) => participant.id));
+    if (!parts || parts.length !== draft.owners.length || draft.owners.some((group) =>
+      new Set(group).size !== group.length || group.some((id) => !participants.has(id))
+    )) {
+      return { ok: false, error: "Jumlah item atau pilihan peserta tidak valid." };
+    }
+
+    const weights = new Map(item.claims.map((claim) => [claim.participantId, claim.shareCount]));
+    const owners = new Map(draft.owners.map((group, offset) => [
+      index + offset,
+      group.map((participantId) => ({
+        participantId, shareCount: offset === 0 ? weights.get(participantId) ?? 1 : 1,
+      })),
+    ]));
+    const items = [
+      ...bill.items.slice(0, index),
+      ...parts.map((part, offset) => ({ ...part, name: item.name, id: offset === 0 ? item.id : undefined })),
+      ...bill.items.slice(index + 1),
+    ];
+    const result = await persistCheckedBill(snapshot, bill, { ...bill, ...draft, items }, owners);
+    if (result.ok && "billId" in result.data) {
+      await broadcastRoomUpdate(room.id, "bill", draft.senderClientId);
+      revalidatePath(`/room/${room.slug}`);
+    }
+    return result;
+  } catch (error) {
+    if (error instanceof Error && error.message === "BILL_EDIT_CONFLICT") return billEditConflict;
+    return { ok: false, error: "Gagal memisahkan item. Silakan coba lagi." };
   }
 }
 

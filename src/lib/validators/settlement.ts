@@ -12,6 +12,7 @@ export const toggleSettlementPaidSchema = z
       .int("Nominal transfer harus bilangan bulat.")
       .positive("Nominal transfer harus lebih dari 0."),
     isPaid: z.boolean(),
+    expectedRevision: uuidSchema.optional(),
     senderClientId: senderClientIdSchema,
   })
   .superRefine((data, ctx) => {

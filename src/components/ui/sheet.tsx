@@ -81,7 +81,10 @@ export function BottomSheet({
         )}
         onClick={(event) => event.stopPropagation()}
       >
-        <div className="flex items-start justify-between gap-3 border-b border-[#E7E0D5] px-5 py-4">
+        <div className={cn(
+          "flex justify-between gap-3 border-b border-[#E7E0D5] px-5",
+          description ? "items-start py-4" : "min-h-14 items-center py-1.5",
+        )}>
           <div className="min-w-0">
             <h2 id={titleId} className="truncate text-base font-semibold text-[#1C1A17]">
               {title}

@@ -10,6 +10,7 @@ import { cn } from "@/lib/utils";
 
 interface ClaimableItemCardProps {
   item: BillItemRecord;
+  itemNumber?: number;
   participantMap: Map<string, ParticipantRecord>;
   totalParticipantsCount?: number;
   activeParticipantId: string | null;
@@ -19,6 +20,7 @@ interface ClaimableItemCardProps {
 
 export function ClaimableItemCard({
   item,
+  itemNumber,
   participantMap,
   totalParticipantsCount = 0,
   activeParticipantId,
@@ -114,9 +116,9 @@ export function ClaimableItemCard({
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
             <span className="text-sm font-semibold leading-snug text-[#1C1A17]">
-              {item.name}
+              {item.name}{itemNumber ? ` · ${itemNumber}` : ""}
             </span>
-            {item.quantity > 1 ? (
+            {item.quantity > 1 || itemNumber ? (
               <span className="font-mono-num text-xs font-medium text-[#8C857A]">
                 ×{item.quantity}
               </span>

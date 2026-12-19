@@ -3,6 +3,7 @@ import { getSupabaseAdmin } from "./admin";
 import {
   AVATAR_COLORS,
   type AvatarColor,
+  type BillEditNotice,
   type BillItemRecord,
   type BillRecord,
   type ItemClaimRecord,
@@ -20,6 +21,8 @@ interface DbRoomRow {
   updated_at: string;
   expires_at?: string | null;
   ever_had_bill?: boolean;
+  bill_edit_revision?: string;
+  bill_edit_notice?: BillEditNotice | null;
   cleanup_started_at?: string | null;
 }
 
@@ -127,15 +130,30 @@ export async function getRoomBySlug(slug: string): Promise<RoomRecord | null> {
     title: data.title,
     createdAt: data.created_at,
     updatedAt: data.updated_at,
+    billEditRevision: data.bill_edit_revision,
+    billEditNotice: data.bill_edit_notice,
     expiresAt: data.expires_at ?? null,
     everHadBill: data.ever_had_bill ?? false,
   };
 }
 
+async function readRoomRows<T>(
+  readPage: (start: number, end: number) => PromiseLike<{ data: T[] | null; error: { message: string } | null }>,
+) {
+  const pageSize = 1000;
+  const rows: T[] = [];
+  for (let start = 0; ; start += pageSize) {
+    const page = await readPage(start, start + pageSize - 1);
+    if (page.error || !page.data) return page;
+    rows.push(...page.data);
+    if (page.data.length < pageSize) return { data: rows, error: null };
+  }
+}
+
 /**
  * Memuat snapshot lengkap Room (peserta, struk, item, klaim, settlement) tanpa membuat Signed URL.
  */
-export async function getRoomSnapshotBySlug(slug: string): Promise<RoomSnapshot | null> {
+export async function getRoomSnapshotBySlug(slug: string, checkRevision = false): Promise<RoomSnapshot | null> {
   const room = await getRoomBySlug(slug);
   if (!room) {
     return null;
@@ -155,24 +173,37 @@ export async function getRoomSnapshotBySlug(slug: string): Promise<RoomSnapshot 
       )
       .eq("room_id", room.id)
       .order("created_at", { ascending: true }),
-    supabase
+    readRoomRows<DbBillItemRow>((start, end) => supabase
       .from("bill_items")
       .select("id, bill_id, room_id, name, quantity, unit_price, total_price, sort_order")
       .eq("room_id", room.id)
       .order("sort_order", { ascending: true })
-      .order("created_at", { ascending: true }),
-    supabase
+      .order("created_at", { ascending: true })
+      .order("id")
+      .range(start, end)),
+    readRoomRows<DbItemClaimRow>((start, end) => supabase
       .from("item_claims")
       .select("id, bill_item_id, participant_id, room_id, share_count, created_at")
       .eq("room_id", room.id)
-      .order("created_at", { ascending: true }),
-    supabase
+      .order("created_at", { ascending: true })
+      .order("id")
+      .range(start, end)),
+    readRoomRows<DbSettlementRow>((start, end) => supabase
       .from("settlements")
       .select(
         "id, room_id, from_participant_id, to_participant_id, amount, is_paid, paid_at, updated_at",
       )
-      .eq("room_id", room.id),
+      .eq("room_id", room.id)
+      .order("id")
+      .range(start, end)),
   ]);
+
+  if (checkRevision && room.billEditRevision) {
+    const current = await getRoomBySlug(slug);
+    if (!current || current.billEditRevision !== room.billEditRevision) {
+      throw new Error("BILL_EDIT_CONFLICT");
+    }
+  }
 
   if (participantsRes.error) {
     throw new Error(`Gagal memuat peserta: ${participantsRes.error.message}`);

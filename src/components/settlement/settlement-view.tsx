@@ -15,6 +15,7 @@ import {
   ReceiptText,
   Wallet,
 } from "lucide-react";
+import { PaidEditReview } from "@/components/bill/paid-edit-review";
 import { UnclaimedWarningBanner } from "@/components/bill/unclaimed-warning-banner";
 import { AvatarBadge } from "@/components/room/avatar-badge";
 import { LunasCelebrationOverlay } from "@/components/settlement/lunas-celebration-overlay";
@@ -119,8 +120,19 @@ export function SettlementView({
     return totals;
   }, [settlementResult.billResults]);
 
+  const paidOutsideCurrentTransfers = React.useMemo(() => {
+    const current = new Set(settlementResult.transfers.map((transfer) =>
+      getTransferKey(transfer.fromParticipantId, transfer.toParticipantId)));
+    return settlements.filter((record) =>
+      record.isPaid && !current.has(getTransferKey(record.fromParticipantId, record.toParticipantId)),
+    ).map((record) => ({
+      fromId: record.fromParticipantId, toId: record.toParticipantId,
+      paidAmount: record.amount, nextAmount: null,
+    }));
+  }, [settlementResult.transfers, settlements]);
+
   const allTransfersPaid = React.useMemo(() => {
-    if (settlementResult.transfers.length === 0 || unclaimedCount > 0) {
+    if (settlementResult.transfers.length === 0 || unclaimedCount > 0 || paidOutsideCurrentTransfers.length > 0) {
       return false;
     }
     return settlementResult.transfers.every((transfer) => {
@@ -129,7 +141,7 @@ export function SettlementView({
       );
       return Boolean(record?.isPaid && record.amount === transfer.amount);
     });
-  }, [settlementResult.transfers, settlementMap, unclaimedCount]);
+  }, [settlementResult.transfers, settlementMap, unclaimedCount, paidOutsideCurrentTransfers.length]);
 
   const [showCelebration, setShowCelebration] = React.useState(false);
   const [mediatorExplainerOpen, setMediatorExplainerOpen] = React.useState(false);
@@ -285,6 +297,12 @@ export function SettlementView({
           ) : null}
         </div>
 
+        {paidOutsideCurrentTransfers.length > 0 && (
+          <div className="space-y-2">
+            <h3 className="text-sm font-semibold">Pembayaran perlu ditinjau</h3>
+            <PaidEditReview changes={paidOutsideCurrentTransfers} participants={participants} />
+          </div>
+        )}
         {settlementResult.transfers.length === 0 ? (
           <div className="rounded-2xl border border-[#E7E0D5] bg-white p-5 text-center text-xs text-[#8C857A]">
             {bills.length === 0
