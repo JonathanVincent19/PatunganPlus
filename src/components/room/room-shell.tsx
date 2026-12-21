@@ -15,9 +15,14 @@ import {
   Pencil,
   PenLine,
   Share2,
+  UsersRound,
+  Scissors,
+  ChevronDown,
   Trash2,
 } from "lucide-react";
-import { deleteBillAction, getReceiptSignedUrlAction, splitBillItemAction } from "@/actions/bill";
+import { isSharedFee } from "@/lib/utils/receipt-review";
+import { ShareItemsSheet, type ShareTarget } from "@/components/bill/share-items-sheet";
+import { saveBillAction, deleteBillAction, getReceiptSignedUrlAction, splitBillItemAction } from "@/actions/bill";
 import { setItemClaimAction } from "@/actions/claim";
 import { upsertParticipantAction } from "@/actions/participant";
 import { toggleSettlementPaidAction } from "@/actions/settlement";
@@ -104,6 +109,7 @@ export function RoomShell({
   const [billSheetOpen, setBillSheetOpen] = React.useState(false);
   const [billSheetStep, setBillSheetStep] = React.useState<"upload" | "editor">("upload");
   const [editingRevision, setEditingRevision] = React.useState<string>();
+  const [shareTarget, setShareTarget] = React.useState<ShareTarget | null>(null);
   const [splitTarget, setSplitTarget] = React.useState<{
     item: BillItemRecord; bill: BillRecord; revision: string;
   } | null>(null);
@@ -692,6 +698,14 @@ export function RoomShell({
     setBillSheetOpen(true);
   };
 
+  const canShare = (billEditDemoMode || !demoMode) && !!roomSnapshot.room.billEditRevision &&
+    roomSnapshot.participants.length > 1;
+  const sharedFees = activeBill?.items.filter(i => !i.claims.length && (i.sharedFee ?? isSharedFee(i.name))) ?? [];
+  function openShare(bill: BillRecord, ids: string[]) {
+    const revision = roomSnapshot.room.billEditRevision;
+    if (revision) setShareTarget({ bill, ids, revision });
+  }
+
   const handleSplitUnclaimedEqually = async (billId: string) => {
     const targetBill = roomSnapshot.bills.find((b) => b.id === billId);
     if (!targetBill || roomSnapshot.participants.length === 0 || splittingEqually) {
@@ -704,6 +718,10 @@ export function RoomShell({
     }
 
     setActionError(null);
+    if (canShare) {
+      openShare(targetBill, unclaimedItems.map(i => i.id));
+      return;
+    }
 
     if (demoMode) {
       setRoomSnapshot((prev) => {
@@ -806,7 +824,7 @@ export function RoomShell({
     return saveDemoBill({
       ...bill, ...draft,
       items: bill.items.flatMap<SaveBillInput["items"][number]>((row) => row.id !== item.id ? [row] : parts.map((part, index) => ({
-        ...part, name: row.name, id: index === 0 ? row.id : undefined,
+        ...part, notes: row.notes, sharedFee: row.sharedFee, isTaxable: row.isTaxable, hasService: row.hasService, name: row.name, id: index === 0 ? row.id : undefined,
         splitOwners: draft.owners[index]?.map((participantId) => ({
           participantId,
           shareCount: (index === 0 ? row.claims.find((claim) => claim.participantId === participantId)?.shareCount : 1) ?? 1,
@@ -1190,6 +1208,11 @@ export function RoomShell({
                           Dibayar{" "}
                           <span className="font-medium text-[#5F5A52]">
                             {participantMap.get(activeBill.paidByParticipantId)?.name ?? "Peserta"}
+                            {activeBill.additionalPayments?.map(p => (
+                              <span className="block" key={p.participantId}>
+                                + {participantMap.get(p.participantId)?.name} <RupiahText amount={p.amount} />
+                              </span>
+                            ))}
                           </span>
                         </p>
                       </div>
@@ -1300,22 +1323,35 @@ export function RoomShell({
                             isHighlighted={highlightedItemId === item.id}
                             onSetClaim={handleSetClaim}
                           />
-                          {item.quantity >= 2 && item.totalPrice > 0 && activeBill.items.length < MAX_ITEMS_PER_BILL &&
-                            (billEditDemoMode || !demoMode) && roomSnapshot.room.billEditRevision && (
-                            <Button variant="ghost" size="sm" type="button"
-                              onClick={() => {
-                                const revision = roomSnapshot.room.billEditRevision;
-                                if (revision) setSplitTarget({ item, bill: activeBill, revision });
-                              }}>
-                              Pisahkan item
-                            </Button>
-                          )}
+                          <div className="flex flex-wrap items-center gap-2 px-2">
+                            {canShare && item.totalPrice > 0 && (
+                              <Button type="button" variant="ghost" size="sm"
+                                className="text-[var(--primary)]"
+                                onClick={() => openShare(activeBill, [item.id])}><UsersRound strokeWidth={1.5} /> Bagi semua</Button>
+                            )}
+                            {item.quantity >= 2 && item.totalPrice > 0 && activeBill.items.length < MAX_ITEMS_PER_BILL &&
+                              (billEditDemoMode || !demoMode) && roomSnapshot.room.billEditRevision && (
+                              <Button variant="ghost" size="sm" type="button"
+                                onClick={() => {
+                                  const revision = roomSnapshot.room.billEditRevision;
+                                  if (revision) setSplitTarget({ item, bill: activeBill, revision });
+                                }}>
+                                <Scissors strokeWidth={1.5} /> Pisahkan item
+                              </Button>
+                            )}
+                          </div>
                         </div>
                       ))}
                     </div>
 
                     <div className="receipt-divider my-3.5" />
 
+                    {canShare && sharedFees.length > 0 && (
+                      <Button type="button" variant="outline" className="mb-3 w-full"
+                        onClick={() => openShare(activeBill, sharedFees.map(i => i.id))}>
+                        <UsersRound strokeWidth={1.5} /> Bagi biaya bersama ({sharedFees.length})
+                      </Button>
+                    )}
                     <div className="space-y-1.5 text-xs">
                       <div className="flex justify-between text-[#5F5A52]">
                         <span>Subtotal</span>
@@ -1374,6 +1410,8 @@ export function RoomShell({
 
         {activeTab === "participants" ? (
           <ParticipantsSheet
+            mergeRevision={roomSnapshot.room.billEditHistory && !roomSnapshot.room.billEditNotice &&
+              !roomSnapshot.settlements.some(s => s.isPaid) && !demoMode ? roomSnapshot.room.billEditRevision : undefined}
             roomSlug={roomSnapshot.room.slug}
             participants={roomSnapshot.participants}
             bills={roomSnapshot.bills}
@@ -1509,6 +1547,20 @@ export function RoomShell({
         )}
       </footer>
 
+      {shareTarget && (
+        <ShareItemsSheet target={shareTarget} participants={roomSnapshot.participants}
+          close={() => setShareTarget(null)}
+          save={async (items, confirmPaidChanges) => {
+            const draft = {
+              ...shareTarget.bill, items, billId: shareTarget.bill.id, roomSlug: roomSnapshot.room.slug,
+              expectedRevision: shareTarget.revision, senderClientId: getClientId(), confirmPaidChanges,
+            };
+            if (billEditDemoMode) return saveDemoBill(draft);
+            const result = await saveBillAction(draft);
+            if (result.ok && "billId" in result.data) await syncNow();
+            return result;
+          }} />
+      )}
       {splitTarget && (
         <SplitItemSheet
           item={splitTarget.item} bill={splitTarget.bill} activeParticipantId={activeParticipantId}
@@ -1532,6 +1584,18 @@ export function RoomShell({
       {noticeOpen && roomSnapshot.room.billEditNotice && (
         <BottomSheet open onClose={() => setNoticeOpen(false)} title="Perubahan pembayaran">
           <PaidEditReview changes={roomSnapshot.room.billEditNotice.transfers} participants={roomSnapshot.participants} />
+          {roomSnapshot.room.billEditHistory?.map(notice => (
+            <details key={notice.id} className="group mt-3 border-t border-[var(--border)] text-sm">
+              <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-3 py-3 [&::-webkit-details-marker]:hidden">
+                <span className="min-w-0 flex-1">
+                  <span className="block font-medium">{notice.title}</span>
+                  <span className="block text-xs text-[var(--ink-secondary)]">{new Date(notice.createdAt).toLocaleString("id-ID")}</span>
+                </span>
+                <ChevronDown size={16} className="shrink-0 text-[var(--ink-secondary)] group-open:rotate-180" />
+              </summary>
+              <PaidEditReview changes={notice.transfers} participants={roomSnapshot.participants} />
+            </details>
+          ))}
         </BottomSheet>
       )}
 
@@ -1576,6 +1640,8 @@ export function RoomShell({
             roomSlug={roomSnapshot.room.slug}
             participants={roomSnapshot.participants}
             defaultPayerId={activeParticipant?.id ?? null}
+            supportsDetails={!!roomSnapshot.room.billEditHistory || billEditDemoMode}
+            existingBills={roomSnapshot.bills}
             initialBill={editingBill}
             expectedRevision={editingBill ? editingRevision : undefined}
             save={billEditDemoMode ? async (draft) => saveDemoBill(draft) : undefined}

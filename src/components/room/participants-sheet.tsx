@@ -2,8 +2,8 @@
 
 import * as React from "react";
 import { useRouter } from "next/navigation";
-import { AlertCircle, Crown, Loader2, Pencil, Plus, Trash2, Wallet } from "lucide-react";
-import { deleteParticipantAction, upsertParticipantAction } from "@/actions/participant";
+import { AlertCircle, Crown, Loader2, Pencil, Plus, Trash2, Wallet, ArrowDown, UserRoundPlus } from "lucide-react";
+import { mergeGuestsAction, deleteParticipantAction, upsertParticipantAction } from "@/actions/participant";
 import { AvatarBadge } from "@/components/room/avatar-badge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -17,6 +17,7 @@ import {
 import type { BillRecord, ParticipantRecord } from "@/lib/supabase/types";
 
 interface ParticipantsSheetProps {
+  mergeRevision?: string;
   roomSlug: string;
   participants: ParticipantRecord[];
   bills: BillRecord[];
@@ -37,6 +38,7 @@ interface ParticipantsSheetProps {
 type EditorMode = "add" | "edit-self" | "edit-name";
 
 export function ParticipantsSheet({
+  mergeRevision,
   roomSlug,
   participants,
   bills,
@@ -50,6 +52,25 @@ export function ParticipantsSheet({
   onDemoActionBlocked,
 }: ParticipantsSheetProps) {
   const router = useRouter();
+  const [merge, setMerge] = React.useState<{source: string; target: string; revision: string} | null>(null);
+  async function handleMerge() {
+    if (!merge || isSaving) return;
+    setIsSaving(true);
+    setFeedbackError(null);
+    try {
+      const result = await mergeGuestsAction({
+        roomSlug, source: merge.source, target: merge.target, expectedRevision: merge.revision,
+        senderClientId: getSenderClientId?.(),
+      });
+      if (!result.ok) setFeedbackError(result.error);
+      else { onMutated?.(); router.refresh(); }
+    } catch {
+      setFeedbackError("Gagal menggabungkan peserta.");
+    } finally {
+      setIsSaving(false);
+      setMerge(null);
+    }
+  }
   const [editorOpen, setEditorOpen] = React.useState(false);
   const [editorMode, setEditorMode] = React.useState<EditorMode>("add");
   const [editingParticipant, setEditingParticipant] = React.useState<ParticipantRecord | null>(null);
@@ -67,6 +88,9 @@ export function ParticipantsSheet({
   const payerCounts = React.useMemo(() => {
     const counts = new Map<string, number>();
     for (const bill of bills) {
+      for (const p of bill.additionalPayments ?? []) {
+        counts.set(p.participantId, (counts.get(p.participantId) ?? 0) + 1);
+      }
       counts.set(bill.paidByParticipantId, (counts.get(bill.paidByParticipantId) ?? 0) + 1);
     }
     return counts;
@@ -326,6 +350,12 @@ export function ParticipantsSheet({
                 </div>
               </div>
 
+              {canDelete && !isSelf && mergeRevision && !paidCount && !participant.paymentAccount && !participant.paymentMethod && (
+                <Button variant="ghost" type="button" size="sm" className="mt-1 min-h-11"
+                  onClick={() => setMerge({ source: participant.id, target: "", revision: mergeRevision })}>
+                  <UserRoundPlus strokeWidth={1.5} /> Gabungkan peserta
+                </Button>
+              )}
               {isConfirming ? (
                 <div className="mt-3 flex items-center justify-between gap-2 rounded-xl border border-red-200 bg-[var(--owe-soft)] px-3 py-2.5 text-xs text-[var(--owe)]">
                   <span>
@@ -366,6 +396,39 @@ export function ParticipantsSheet({
         })}
       </div>
 
+      {merge && <BottomSheet open title="Gabungkan peserta" onClose={() => !isSaving && setMerge(null)}>
+        <div className="space-y-4">
+          <div className="rounded-xl border border-[var(--border)] bg-[var(--background)] p-3">
+            <p className="mb-2 text-xs font-medium text-[var(--ink-secondary)]">Pindahkan klaim dari</p>
+            {participants.filter(p => p.id === merge.source).map(p => (
+              <div key={p.id} className="flex items-center gap-2.5">
+                <AvatarBadge name={p.name} color={p.avatarColor} />
+                <span className="min-w-0 break-words font-semibold">{p.name}</span>
+              </div>
+            ))}
+            <div className="my-3 flex items-center gap-2 text-[var(--ink-secondary)]">
+              <ArrowDown size={16} strokeWidth={1.5} />
+              <span className="text-xs font-medium">Ke peserta yang dipertahankan</span>
+            </div>
+            <select aria-label="Pertahankan peserta" value={merge.target} disabled={isSaving}
+              onChange={e => setMerge({ ...merge, target: e.target.value })}
+              className="min-h-11 w-full cursor-pointer rounded-[10px] border border-[var(--border-strong)] bg-[var(--card)] px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary)]">
+              <option value="">Pilih peserta</option>
+              {participants.filter(p => p.id !== merge.source).map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+            </select>
+          </div>
+          <div className="flex items-start gap-2 rounded-xl border border-[var(--warning-border)] bg-[var(--warning-soft)] p-3 text-xs leading-relaxed text-[var(--warning)]">
+            <AlertCircle size={16} strokeWidth={1.5} className="mt-0.5 shrink-0" />
+            <p>Porsi menu yang sama akan dijumlahkan. Nama lama akan dihapus permanen.</p>
+          </div>
+          {merge.revision !== mergeRevision && <p role="alert" className="text-sm text-[var(--owe)]">Room berubah. Buka ulang daftar peserta.</p>}
+          <div className="flex gap-2">
+            <Button className="flex-1" variant="outline" disabled={isSaving} onClick={() => setMerge(null)}>Batal</Button>
+            <Button className="flex-[2]" disabled={!merge.target || isSaving || merge.revision !== mergeRevision}
+              onClick={handleMerge}>{isSaving ? "Menggabungkan…" : "Gabungkan peserta"}</Button>
+          </div>
+        </div>
+      </BottomSheet>}
       <BottomSheet
         open={editorOpen}
         onClose={() => !isSaving && setEditorOpen(false)}

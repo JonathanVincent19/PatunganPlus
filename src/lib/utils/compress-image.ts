@@ -75,3 +75,29 @@ export async function compressReceiptImage(file: File): Promise<File> {
     URL.revokeObjectURL(objectUrl);
   }
 }
+
+/** OCR menerima gambar terpisah. Lampiran Room tetap satu foto privat. */
+export async function stackReceiptPhotos(files: File[]): Promise<File> {
+  if (files.length === 1 && files[0]) return files[0];
+  const urls = files.map(file => URL.createObjectURL(file));
+  try {
+    const photos = await Promise.all(urls.map(loadImageElement));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(...photos.map(photo => photo.naturalWidth));
+    canvas.height = photos.reduce((sum, photo) => sum + photo.naturalHeight + 8, 0);
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("IMAGE_DECODE_FAILED");
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    let y = 0;
+    for (const photo of photos) {
+      ctx.drawImage(photo, (canvas.width - photo.naturalWidth) / 2, y);
+      y += photo.naturalHeight + 8;
+    }
+    const blob = await canvasToJpegBlob(canvas, JPEG_QUALITY);
+    if (!blob) throw new Error("IMAGE_DECODE_FAILED");
+    return new File([blob], "struk.jpg", { type: "image/jpeg" });
+  } finally {
+    urls.forEach(url => URL.revokeObjectURL(url));
+  }
+}

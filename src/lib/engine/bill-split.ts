@@ -102,15 +102,17 @@ export function calculateBillSplit(
   const itemsSubtotalByKey: Record<string, Rupiah> = {
     [UNCLAIMED_BUCKET_ID]: 0,
   };
-  const claimWeightFallback: Record<string, number> = {
-    [UNCLAIMED_BUCKET_ID]: 0,
-  };
 
   for (const pid of uniqueParticipantIds) {
     itemsSubtotalByKey[pid] = 0;
-    claimWeightFallback[pid] = 0;
   }
 
+  const taxable: Record<string, number> = {};
+  const serviceable: Record<string, number> = {};
+  const fees: Record<string, number> = {};
+  const taxFallback: Record<string, number> = {};
+  const serviceFallback: Record<string, number> = {};
+  const claimWeightFallback: Record<string, number> = {};
   const seenItemIds = new Set<string>();
   const unclaimedItemIds: string[] = [];
   let computedItemsSubtotal = 0;
@@ -125,11 +127,25 @@ export function calculateBillSplit(
     const itemTotalPrice = assertNonNegativeInteger(item.totalPrice, `item(${item.id}).totalPrice`);
     computedItemsSubtotal += itemTotalPrice;
 
+    function addBasis(key: string, amount: number, weight: number) {
+      claimWeightFallback[key] = (claimWeightFallback[key] ?? 0) + weight;
+      if (item.sharedFee) {
+        fees[key] = (fees[key] ?? 0) + amount;
+        return;
+      }
+      if (item.isTaxable !== false) {
+        taxable[key] = (taxable[key] ?? 0) + amount;
+        taxFallback[key] = (taxFallback[key] ?? 0) + weight;
+      }
+      if (item.hasService !== false) {
+        serviceable[key] = (serviceable[key] ?? 0) + amount;
+        serviceFallback[key] = (serviceFallback[key] ?? 0) + weight;
+      }
+    }
     if (item.claims.length === 0) {
-      itemsSubtotalByKey[UNCLAIMED_BUCKET_ID] =
-        (itemsSubtotalByKey[UNCLAIMED_BUCKET_ID] ?? 0) + itemTotalPrice;
-      claimWeightFallback[UNCLAIMED_BUCKET_ID] =
-        (claimWeightFallback[UNCLAIMED_BUCKET_ID] ?? 0) + 1;
+      addBasis(UNCLAIMED_BUCKET_ID, itemTotalPrice, 1);
+      itemsSubtotalByKey[UNCLAIMED_BUCKET_ID]! += itemTotalPrice;
+
       unclaimedItemIds.push(item.id);
       continue;
     }
@@ -158,13 +174,13 @@ export function calculateBillSplit(
         "INVALID_SHARE_COUNT",
       );
       claimWeights.push({ id: claim.participantId, weight: shareCount });
-      claimWeightFallback[claim.participantId] =
-        (claimWeightFallback[claim.participantId] ?? 0) + shareCount;
     }
 
     const itemAllocation = allocateProportional(itemTotalPrice, claimWeights);
-    for (const [pid, share] of Object.entries(itemAllocation)) {
-      itemsSubtotalByKey[pid] = (itemsSubtotalByKey[pid] ?? 0) + share;
+    for (const { id: pid, weight } of claimWeights) {
+      const share = itemAllocation[pid]!;
+      addBasis(pid, share, weight);
+      itemsSubtotalByKey[pid]! += share;
     }
   }
 
@@ -176,38 +192,45 @@ export function calculateBillSplit(
   }
 
   const allKeys = [...uniqueParticipantIds, UNCLAIMED_BUCKET_ID];
-  const itemSubtotalWeights = buildWeightedEntries(allKeys, itemsSubtotalByKey);
-  const fallbackWeights = buildWeightedEntries(allKeys, claimWeightFallback);
 
-  const taxAllocation = allocateOrZero(taxAmount, itemSubtotalWeights, fallbackWeights);
-  const serviceAllocation = allocateOrZero(serviceCharge, itemSubtotalWeights, fallbackWeights);
+
+  const taxAllocation = allocateOrZero(taxAmount, buildWeightedEntries(allKeys, taxable), buildWeightedEntries(allKeys, taxFallback));
+  const serviceAllocation = allocateOrZero(serviceCharge, buildWeightedEntries(allKeys, serviceable), buildWeightedEntries(allKeys, serviceFallback));
 
   const grossByKey: Record<string, Rupiah> = {};
   for (const key of allKeys) {
     grossByKey[key] =
-      (itemsSubtotalByKey[key] ?? 0) + (taxAllocation[key] ?? 0) + (serviceAllocation[key] ?? 0);
+      itemsSubtotalByKey[key]! + (taxAllocation[key] ?? 0) + (serviceAllocation[key] ?? 0);
   }
   const grossWeights = buildWeightedEntries(allKeys, grossByKey);
 
   // Alokasikan diskon terhadap grossShare menjamin 0 <= discountShare <= grossShare.
-  const discountAllocation = allocateOrZero(discountAmount, grossWeights, fallbackWeights);
+  const foodGross = Object.fromEntries(allKeys.map(key => [key, grossByKey[key]! - (fees[key] ?? 0)]));
+  const foodLimit = Object.values(foodGross).reduce((sum, v) => sum + v, 0);
+  // Voucher penuh bisa melampaui nilai makanan. Hanya kelebihannya mengurangi biaya bersama.
+  const discountAllocation = allocateOrZero(Math.min(discountAmount, foodLimit),
+    buildWeightedEntries(allKeys, foodGross), grossWeights);
+  if (discountAmount > foodLimit) {
+    const extra = allocateProportional(discountAmount - foodLimit, buildWeightedEntries(allKeys, fees));
+    for (const key of allKeys) discountAllocation[key] = (discountAllocation[key] ?? 0) + (extra[key] ?? 0);
+  }
 
   const afterDiscountByKey: Record<string, Rupiah> = {};
   for (const key of allKeys) {
-    afterDiscountByKey[key] = (grossByKey[key] ?? 0) - (discountAllocation[key] ?? 0);
+    afterDiscountByKey[key] = grossByKey[key]! - (discountAllocation[key] ?? 0);
   }
   const afterDiscountWeights = buildWeightedEntries(allKeys, afterDiscountByKey);
 
   // Jika pembulatan negatif, alokasi terhadap afterDiscount memastikan total per peserta >= 0.
   const roundingAllocation =
     roundingAdjustment < 0
-      ? allocateOrZero(roundingAdjustment, afterDiscountWeights, fallbackWeights)
-      : allocateOrZero(roundingAdjustment, grossWeights, fallbackWeights);
+      ? allocateOrZero(roundingAdjustment, afterDiscountWeights, grossWeights)
+      : allocateOrZero(roundingAdjustment, grossWeights, buildWeightedEntries(allKeys, claimWeightFallback));
 
   const participantBreakdowns: Record<string, ParticipantBillBreakdown> = {};
 
   for (const pid of uniqueParticipantIds) {
-    const pItems = itemsSubtotalByKey[pid] ?? 0;
+    const pItems = itemsSubtotalByKey[pid]!;
     const pTax = taxAllocation[pid] ?? 0;
     const pService = serviceAllocation[pid] ?? 0;
     const pDiscount = discountAllocation[pid] ?? 0;
@@ -225,7 +248,7 @@ export function calculateBillSplit(
     };
   }
 
-  const unclaimedSubtotal = itemsSubtotalByKey[UNCLAIMED_BUCKET_ID] ?? 0;
+  const unclaimedSubtotal = itemsSubtotalByKey[UNCLAIMED_BUCKET_ID]!;
   const unclaimedTax = taxAllocation[UNCLAIMED_BUCKET_ID] ?? 0;
   const unclaimedService = serviceAllocation[UNCLAIMED_BUCKET_ID] ?? 0;
   const unclaimedDiscount = discountAllocation[UNCLAIMED_BUCKET_ID] ?? 0;

@@ -15,7 +15,7 @@ export type ReconcileOcrResult =
  * hampir pasti salah baca (mis. titik ribuan terlewat), dan akan ditolak saat disimpan.
  */
 function hasOutOfRangeAmount(raw: GeminiReceiptRaw): boolean {
-  const fields = [raw.taxAmount, raw.serviceCharge, raw.discountAmount];
+  const fields = [raw.deliveryFee ?? 0, raw.deliveryDiscount ?? 0, raw.paymentVoucher ?? 0, raw.taxAmount, raw.serviceCharge, raw.discountAmount];
   for (const item of raw.items) {
     fields.push(item.unitPrice, item.totalPrice);
   }
@@ -54,17 +54,32 @@ export function reconcileOcrResult(raw: GeminiReceiptRaw): ReconcileOcrResult {
     };
   }
   const computedItemsSubtotal = raw.items.reduce((acc, item) => acc + item.totalPrice, 0);
-  const effectiveSubtotal = raw.subtotal ?? computedItemsSubtotal;
-
-  const subtotalDelta = raw.subtotal !== null ? computedItemsSubtotal - raw.subtotal : 0;
-  const hasSubtotalMismatch = raw.subtotal !== null && subtotalDelta !== 0;
-
-  const computedGrandTotal =
-    effectiveSubtotal +
-    raw.taxAmount +
-    raw.serviceCharge -
-    raw.discountAmount +
-    raw.roundingAdjustment;
+  const keys = ["taxAmount", "serviceCharge", "discountAmount"] as const;
+  const printed = Object.fromEntries(keys.filter(k => raw[k] > 0).map(k => [k, raw[k]]));
+  const fees = raw.items.reduce((sum, item) => sum + (item.sharedFee ? item.totalPrice : 0), 0);
+  const baseline = computedItemsSubtotal + raw.taxAmount + raw.serviceCharge
+    - raw.discountAmount + raw.roundingAdjustment;
+  // Hanya gunakan kombinasi unik yang didukung angka lain atau label tercetak.
+  const candidates = [];
+  if (raw.grandTotal !== null && baseline !== raw.grandTotal && raw.items.length) {
+    for (let mask = 1; mask < 8; mask++) {
+      const included = keys.filter((_, i) => mask & (1 << i));
+      if (included.some(k => !raw[k])) continue;
+      const offset = included.reduce((n, k) => n + (k === "discountAmount" ? -raw[k] : raw[k]), 0);
+      if (baseline - offset !== raw.grandTotal) continue;
+      if (raw.subtotal === computedItemsSubtotal - offset || included.every(k => raw.included?.includes(k))) {
+        candidates.push({ included, offset });
+      }
+    }
+  }
+  const match = candidates.length === 1 ? candidates[0] : undefined;
+  const taxAmount = match?.included.includes("taxAmount") ? 0 : raw.taxAmount;
+  const serviceCharge = match?.included.includes("serviceCharge") ? 0 : raw.serviceCharge;
+  const discountAmount = match?.included.includes("discountAmount") ? 0 : raw.discountAmount;
+  const subtotalDelta = raw.subtotal === null || raw.subtotal === computedItemsSubtotal - fees || raw.subtotal === computedItemsSubtotal - (match?.offset ?? 0)
+    ? 0 : computedItemsSubtotal - raw.subtotal;
+  const hasSubtotalMismatch = subtotalDelta !== 0;
+  const computedGrandTotal = baseline - (match?.offset ?? 0);
 
   const grandTotalDelta = raw.grandTotal !== null ? computedGrandTotal - raw.grandTotal : 0;
   const hasGrandTotalMismatch = raw.grandTotal !== null && grandTotalDelta !== 0;
@@ -79,6 +94,8 @@ export function reconcileOcrResult(raw: GeminiReceiptRaw): ReconcileOcrResult {
     );
   }
 
+  if (raw.grandTotal === null) warnings.push("Total akhir tidak terbaca. Cocokkan dengan struk.");
+  const reviewWarnings = [...warnings];
   if (hasSubtotalMismatch && raw.subtotal !== null) {
     warnings.push(
       `Jumlah harga item (${formatRupiah(computedItemsSubtotal)}) berbeda ${formatRupiah(Math.abs(subtotalDelta))} dari subtotal struk (${formatRupiah(raw.subtotal)}). Mohon periksa kembali item sebelum menyimpan.`,
@@ -91,18 +108,19 @@ export function reconcileOcrResult(raw: GeminiReceiptRaw): ReconcileOcrResult {
     );
   }
 
-  const maxAllowedDiscount = computedItemsSubtotal + raw.taxAmount + raw.serviceCharge;
-  const cappedDiscountAmount = Math.min(raw.discountAmount, maxAllowedDiscount);
-  if (raw.discountAmount > maxAllowedDiscount) {
+  const maxAllowedDiscount = computedItemsSubtotal + taxAmount + serviceCharge;
+  const cappedDiscountAmount = Math.min(discountAmount, maxAllowedDiscount);
+  if (discountAmount > maxAllowedDiscount) {
     warnings.push(
-      `Nominal diskon (${formatRupiah(raw.discountAmount)}) melebihi total item + pajak + service (${formatRupiah(maxAllowedDiscount)}), sehingga otomatis dibatasi maksimal ${formatRupiah(maxAllowedDiscount)}. Mohon sesuaikan jika diperlukan.`,
+      `Nominal diskon (${formatRupiah(discountAmount)}) melebihi total item + pajak + service (${formatRupiah(maxAllowedDiscount)}), sehingga otomatis dibatasi maksimal ${formatRupiah(maxAllowedDiscount)}. Mohon sesuaikan jika diperlukan.`,
     );
+    reviewWarnings.push(warnings[warnings.length - 1]!);
   }
 
   const draftComputedGrandTotal =
     computedItemsSubtotal +
-    raw.taxAmount +
-    raw.serviceCharge -
+    taxAmount +
+    serviceCharge -
     cappedDiscountAmount +
     raw.roundingAdjustment;
 
@@ -114,13 +132,16 @@ export function reconcileOcrResult(raw: GeminiReceiptRaw): ReconcileOcrResult {
         receiptDate: raw.receiptDate,
         items: raw.items,
         subtotal: computedItemsSubtotal,
-        taxAmount: raw.taxAmount,
-        serviceCharge: raw.serviceCharge,
+        taxAmount,
+        serviceCharge,
         discountAmount: cappedDiscountAmount,
         roundingAdjustment: raw.roundingAdjustment,
         grandTotal: Math.max(0, draftComputedGrandTotal),
       },
       validation: {
+        printed,
+        reviewWarnings,
+        paymentVoucher: raw.paymentVoucher,
         computedItemsSubtotal,
         receiptSubtotal: raw.subtotal,
         subtotalDelta,

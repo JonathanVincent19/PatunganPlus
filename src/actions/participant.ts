@@ -9,6 +9,7 @@ import { assertParticipantInRoom, getRoomBySlug } from "@/lib/supabase/room-quer
 import { AVATAR_COLORS } from "@/lib/supabase/types";
 import { findParticipantWithSameName } from "@/lib/formatters/participant-name";
 import {
+  mergeGuestsSchema, type MergeGuestsInput,
   deleteParticipantSchema,
   upsertParticipantSchema,
   type DeleteParticipantInput,
@@ -283,5 +284,28 @@ export async function deleteParticipantAction(
       code: "SERVER_ERROR",
       error: "Terjadi kesalahan server saat menghapus peserta.",
     };
+  }
+}
+
+export async function mergeGuestsAction(input: MergeGuestsInput): Promise<ActionResult<{ participantId: string }>> {
+  const parsed = mergeGuestsSchema.safeParse(input);
+  if (!parsed.success) return { ok: false, error: formatZodError(parsed.error) };
+  const { roomSlug, expectedRevision, source, target, senderClientId } = parsed.data;
+  try {
+    const room = await getRoomBySlug(roomSlug);
+    if (!room || room.billEditRevision !== expectedRevision) {
+      return { ok: false, error: "Room berubah. Cek lagi peserta sebelum menggabungkan." };
+    }
+    const limited = await checkActionRateLimit("participant", room.id);
+    if (limited) return limited;
+    const { data, error } = await getSupabaseAdmin().rpc("merge_guest_claims", {
+      p_room_id: room.id, p_revision: expectedRevision, p_source: source, p_target: target,
+    });
+    if (error || data !== target) return { ok: false, error: "Tidak bisa digabung. Cek pembayaran dan batas 99 porsi per item." };
+    await broadcastRoomUpdate(room.id, "participant", senderClientId);
+    revalidatePath(`/room/${room.slug}`);
+    return { ok: true, data: { participantId: target } };
+  } catch {
+    return { ok: false, error: "Gagal menggabungkan peserta. Cek kembali Room." };
   }
 }

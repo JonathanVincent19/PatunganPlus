@@ -58,3 +58,12 @@ export const deleteParticipantSchema = z.object({
 
 export type UpsertParticipantInput = z.input<typeof upsertParticipantSchema>;
 export type DeleteParticipantInput = z.input<typeof deleteParticipantSchema>;
+
+export const mergeGuestsSchema = z.object({
+  roomSlug: roomSlugSchema,
+  expectedRevision: uuidSchema,
+  source: uuidSchema,
+  target: uuidSchema,
+  senderClientId: senderClientIdSchema,
+}).refine(data => data.source !== data.target, "Pilih dua peserta yang berbeda.");
+export type MergeGuestsInput = z.input<typeof mergeGuestsSchema>;

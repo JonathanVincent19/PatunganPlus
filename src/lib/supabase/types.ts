@@ -14,6 +14,7 @@ export const AVATAR_COLORS = [
 export type AvatarColor = (typeof AVATAR_COLORS)[number];
 
 export interface RoomRecord {
+  billEditHistory?: BillEditNotice[];
   billEditRevision?: string;
   billEditNotice?: BillEditNotice | null;
   expiresAt?: string | null;
@@ -49,6 +50,10 @@ export interface BillItemRecord {
   name: string;
   quantity: number;
   unitPrice: Rupiah;
+  notes?: string;
+  isTaxable?: boolean;
+  hasService?: boolean;
+  sharedFee?: boolean;
   totalPrice: Rupiah;
   sortOrder: number;
   claims: ItemClaimRecord[];
@@ -57,6 +62,7 @@ export interface BillItemRecord {
 export interface BillRecord {
   id: string;
   roomId: string;
+  additionalPayments?: { participantId: string; amount: number }[];
   paidByParticipantId: string;
   title: string;
   /** Hanya boolean agar raw storage path & Signed URL tidak dibocorkan di snapshot */

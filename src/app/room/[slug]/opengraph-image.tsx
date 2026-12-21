@@ -1,3 +1,4 @@
+import { toEngineBills } from "@/lib/utils/bill-edit";
 import { ImageResponse } from "next/og";
 import { BRAND_CONFIG } from "@/config/brand";
 import { calculateRoomBalances, type EngineBill } from "@/lib/engine";
@@ -182,27 +183,7 @@ export default async function RoomOpenGraphImage({
   let isFullySettled = false;
   let transferCount: number | null = null;
   try {
-    const engineBills: EngineBill[] = snapshot.bills.map((bill) => ({
-      id: bill.id,
-      title: bill.title,
-      paidByParticipantId: bill.paidByParticipantId,
-      subtotal: bill.subtotal,
-      taxAmount: bill.taxAmount,
-      serviceCharge: bill.serviceCharge,
-      discountAmount: bill.discountAmount,
-      roundingAdjustment: bill.roundingAdjustment,
-      grandTotal: bill.grandTotal,
-      items: bill.items.map((item) => ({
-        id: item.id,
-        name: item.name,
-        quantity: item.quantity,
-        totalPrice: item.totalPrice,
-        claims: item.claims.map((claim) => ({
-          participantId: claim.participantId,
-          shareCount: claim.shareCount,
-        })),
-      })),
-    }));
+    const engineBills: EngineBill[] = toEngineBills(snapshot.bills);
     const settlementResult = calculateRoomBalances(
       snapshot.participants.map((p) => ({
         id: p.id,

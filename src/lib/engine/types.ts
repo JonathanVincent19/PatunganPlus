@@ -28,6 +28,9 @@ export interface EngineBillItem {
   /** Kuantitas integer >= 1 */
   quantity: number;
   /** Sumber kebenaran harga baris (integer >= 0) */
+  isTaxable?: boolean;
+  hasService?: boolean;
+  sharedFee?: boolean;
   totalPrice: Rupiah;
   claims: EngineItemClaim[];
 }
@@ -35,6 +38,7 @@ export interface EngineBillItem {
 export interface EngineBill {
   id: string;
   title: string;
+  additionalPayments?: { participantId: string; amount: number }[];
   paidByParticipantId: string;
   subtotal: Rupiah;
   taxAmount: Rupiah;

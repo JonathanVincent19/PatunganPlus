@@ -43,21 +43,30 @@ flowchart TD
 
 ### 1.2 Alur Verifikasi OCR Struk
 
+Aturan setelah migrasi `0008_receipt_details.sql` melengkapi skema awal di bawah.
+
+- `normalizeReceipt` memulihkan format angka IDR, membedakan harga nol dan nominal tidak terbaca, serta memisahkan ongkir neto. Gemini mencocokkan sambungan beberapa foto. Nama menu yang sama bisa dibeli lebih dari sekali. Periksa sambungan secara manual.
+- `reconcileOcrResult` mulai dari jumlah total baris, bukan Net Sales. Pertahankan rumus awal bila sudah cocok. Hanya keluarkan komponen yang sudah termasuk bila satu kombinasi menghasilkan total persis dan didukung subtotal atau label. Nilai tercetak tersedia selama verifikasi. Simpan hanya angka efektif. Contoh Rp177.000 sama dengan Net Sales Rp160.853 ditambah PB1 Rp15.454 dan PPN Rp693.
+- Nominal PB1 dan service dialokasikan dari baris yang ikut masing-masing biaya. `shared_fee` dikecualikan dari keduanya. Diskon mengurangi gross menu dahulu. Kelebihan voucher penuh baru mengurangi biaya bersama. Klaim berbobot, pembulatan Rupiah dan porsi belum diklaim tetap memakai largest remainder. Pembagian rata biaya bersama membutuhkan pilihan peserta.
+- `bill_payments` hanya menyimpan kontribusi tambahan yang positif. Sisa positif milik pembayar utama. Kredit untuk item belum diklaim ditahan proporsional terhadap kontribusi tiap pembayar. `save_bill_details` membungkus `save_bill_atomic` untuk tambah atau `edit_bill_checked` untuk edit. Catatan paket dan atribut item tersimpan bersama DP. `bill_edit_history` menyimpan hingga sembilan pemberitahuan sebelumnya selain yang terkini, khusus perubahan yang memengaruhi transfer lunas.
+- `merge_guest_claims` memeriksa revisi dan keanggotaan kedua ID di Room, menjumlahkan bobot hingga 99, lalu menghapus identitas sumber dalam transaksi yang sama. Sumber tanpa rekening, DP atau struk dibayar saja yang boleh digabung. Transfer lunas atau pemberitahuan revisi memblokir aksi. Host tetap status lokal UI. Akses server mengikuti model tautan tamu.
+- Sebelum rilis, uji hasil Gemini dengan struk fisik dan tangkapan layar, edit dan cek via dua browser pada Supabase terisolasi, lalu cocokkan rincian WhatsApp. Tes lokal dengan respons model simulasi hanya memeriksa pemrosesan keluaran.
+
 ```mermaid
 sequenceDiagram
     participant U as Browser (HP)
     participant API as POST /api/ocr
-    participant G as Gemini 2.5 Flash
+    participant G as Gemini
     participant R as reconcileOcrResult()
     participant UI as Form Verifikasi Struk
     participant SA as Server Action saveBill()
 
-    U->>U: Kompres foto (<=1600px, JPEG)
+    U->>U: Kompres 1–4 foto dan buat satu lampiran lokal
     U->>API: multipart/form-data (image, roomSlug)
-    API->>API: Validasi MIME, ukuran <=4MB, & roomSlug valid
+    API->>API: Cek Room, magic bytes tiap foto dan batas gabungan 4 MB
     API->>G: generateContent(model: env GEMINI_OCR_MODEL, responseJsonSchema)
     G-->>API: JSON String
-    API->>API: JSON.parse + geminiReceiptRawSchema.safeParse()
+    API->>API: JSON.parse + normalizeReceipt + validasi Zod
     API->>R: Cek sum(items) vs subtotal & computedGrandTotal vs grandTotal
     R-->>API: Draft + validation flags + warnings
     API-->>UI: 200 OK (Draft TIDAK disimpan ke DB)
@@ -469,7 +478,7 @@ Karena nominal transfer dihitung dinamis dari klaim & struk terbaru:
 
 - **Tujuan:** Mengekstrak struk belanja Indonesia menjadi draf terstruktur tanpa menyimpan ke DB, menggunakan model Gemini yang dikonfigurasi lewat env `GEMINI_OCR_MODEL` (fallback default `"gemini-2.5-flash"`, dilarang hardcode nama model di kode).
 - **Request:** `Content-Type: multipart/form-data`
-  - `image`: `File` (wajib; MIME `image/jpeg | image/png | image/webp | image/heic | image/heif`; maks **4 MB** agar aman di bawah batas 4.5 MB Vercel Serverless)
+  - `image`: 1–4 nilai `File` dengan nama field yang sama, batas ukuran gabungan (MIME `image/jpeg | image/png | image/webp | image/heic | image/heif`; maks **4 MB** agar aman di bawah batas 4.5 MB Vercel Serverless)
   - `roomSlug`: `string` (wajib; diverifikasi keberadaannya di `rooms` untuk mencegah penyalahgunaan endpoint terbuka)
 - **Response `200 OK`:**
   ```json

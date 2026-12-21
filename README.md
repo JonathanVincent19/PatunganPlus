@@ -171,3 +171,11 @@ Nama `Patungan+` terpusat di [`src/config/brand.ts`](src/config/brand.ts). Isi `
 - `/demo/struk/setelah-lunas` mencontohkan empat transfer yang sudah lunas. Edit **Service charge (Rp)** menjadi **50000** untuk melihat konfirmasi dan pemberitahuan. Kedua demo menyimpan perubahan di browser.
 
 Fitur untuk Room tersimpan memerlukan migrasi `0007_bill_edit_review.sql`. Pemisahan dan edit memeriksa revisi Room sebelum menyimpan. Pemberitahuan menampilkan pembayaran yang terdampak oleh perubahan terakhir yang memerlukan peninjauan.
+
+### Struk Indonesia dan pembayar tambahan
+
+- Pilih 1–4 foto **satu struk** dari galeri, berurutan dari atas ke bawah. Batas gabungan setelah kompresi 4 MB. Cek baris sambungan di pratinjau. Lampiran disimpan sebagai satu gambar privat.
+- Periksa harga paket, isi paket, tambahan berbayar, pajak yang sudah termasuk, ongkir neto dan voucher pembayaran. Selisih terhadap total tercetak atau total yang tidak terbaca memerlukan konfirmasi sebelum simpan. Nominal tetap Rupiah utuh.
+- **Atur pajak & biaya** mengatur dasar pajak dan service per item. **Bagi semua** membuka pilihan peserta. Aksi massal biaya bersama hanya menawarkan baris yang belum diklaim.
+- **DP atau pembayar lain** mencatat kontribusi tambahan. Pembayar utama menanggung sisanya. Host bisa menggabungkan nama tamu yang tidak mempunyai rekening atau pembayaran jika Room belum memiliki transfer lunas maupun pemberitahuan perubahan pembayaran.
+- Terapkan migrasi berurutan hingga `0008_receipt_details.sql` sebelum merilis fitur lengkap. Di database lama, editor tetap memakai kemampuan versi lama. Lihat [arsitektur](docs/ARCHITECTURE.md#12-alur-verifikasi-ocr-struk) untuk aturan hitung dan kompatibilitas.

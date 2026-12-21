@@ -21,6 +21,7 @@ interface DbRoomRow {
   updated_at: string;
   expires_at?: string | null;
   ever_had_bill?: boolean;
+  bill_edit_history?: BillEditNotice[];
   bill_edit_revision?: string;
   bill_edit_notice?: BillEditNotice | null;
   cleanup_started_at?: string | null;
@@ -44,6 +45,7 @@ interface DbParticipantRow {
 }
 
 interface DbBillRow {
+  bill_payments?: { participant_id: string; amount: number | string }[];
   id: string;
   room_id: string;
   paid_by_participant_id: string;
@@ -60,6 +62,10 @@ interface DbBillRow {
 }
 
 interface DbBillItemRow {
+  shared_fee?: boolean;
+  has_service?: boolean;
+  notes?: string | null;
+  is_taxable?: boolean;
   id: string;
   bill_id: string;
   room_id: string;
@@ -130,6 +136,7 @@ export async function getRoomBySlug(slug: string): Promise<RoomRecord | null> {
     title: data.title,
     createdAt: data.created_at,
     updatedAt: data.updated_at,
+    billEditHistory: data.bill_edit_history,
     billEditRevision: data.bill_edit_revision,
     billEditNotice: data.bill_edit_notice,
     expiresAt: data.expires_at ?? null,
@@ -166,16 +173,14 @@ export async function getRoomSnapshotBySlug(slug: string, checkRevision = false)
       .select("id, room_id, name, payment_method, payment_account, avatar_color, created_at")
       .eq("room_id", room.id)
       .order("created_at", { ascending: true }),
-    supabase
-      .from("bills")
-      .select(
-        "id, room_id, paid_by_participant_id, title, receipt_image_path, subtotal, tax_amount, service_charge, discount_amount, rounding_adjustment, grand_total, created_at, updated_at",
-      )
+    (room.billEditHistory
+      ? supabase.from("bills").select("*, bill_payments(participant_id,amount)")
+      : supabase.from("bills").select("*"))
       .eq("room_id", room.id)
       .order("created_at", { ascending: true }),
     readRoomRows<DbBillItemRow>((start, end) => supabase
       .from("bill_items")
-      .select("id, bill_id, room_id, name, quantity, unit_price, total_price, sort_order")
+      .select("*")
       .eq("room_id", room.id)
       .order("sort_order", { ascending: true })
       .order("created_at", { ascending: true })
@@ -255,6 +260,10 @@ export async function getRoomSnapshotBySlug(slug: string, checkRevision = false)
       name: row.name,
       quantity: toSafeInt(row.quantity, "bill_items.quantity"),
       unitPrice: toSafeInt(row.unit_price, "bill_items.unit_price"),
+      notes: row.notes ?? undefined,
+      isTaxable: row.is_taxable,
+      hasService: row.has_service,
+      sharedFee: row.shared_fee,
       totalPrice: toSafeInt(row.total_price, "bill_items.total_price"),
       sortOrder: toSafeInt(row.sort_order, "bill_items.sort_order"),
       claims: claimsByItemId.get(row.id) ?? [],
@@ -265,6 +274,9 @@ export async function getRoomSnapshotBySlug(slug: string, checkRevision = false)
   const bills: BillRecord[] = ((billsRes.data ?? []) as DbBillRow[]).map((row) => ({
     id: row.id,
     roomId: row.room_id,
+    additionalPayments: row.bill_payments?.map(p => ({
+      participantId: p.participant_id, amount: toSafeInt(p.amount, "bill_payments.amount"),
+    })),
     paidByParticipantId: row.paid_by_participant_id,
     title: row.title,
     hasReceiptImage: Boolean(row.receipt_image_path && row.receipt_image_path.trim().length > 0),

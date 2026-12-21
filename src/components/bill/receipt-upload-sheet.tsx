@@ -1,9 +1,9 @@
 "use client";
 
 import * as React from "react";
-import { AlertTriangle, Camera, ImagePlus, PenLine, RotateCcw } from "lucide-react";
+import { AlertTriangle, Camera, ImagePlus, Layers, PenLine, RotateCcw } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { compressReceiptImage } from "@/lib/utils/compress-image";
+import { compressReceiptImage, stackReceiptPhotos } from "@/lib/utils/compress-image";
 import {
   MAX_RECEIPT_BYTES,
   type OcrDraftBill,
@@ -79,7 +79,14 @@ export function ReceiptUploadSheet({
     return () => window.clearInterval(timer);
   }, [stage]);
 
-  const processSelectedFile = async (rawFile: File) => {
+  const processSelectedFile = async (files: File[]) => {
+    const rawFile = files[0];
+    if (!rawFile) return;
+    if (files.length > 4) {
+      setStage("error");
+      setErrorMessage("Pilih maksimal 4 foto dari satu struk.");
+      return;
+    }
     setErrorMessage(null);
     setErrorCode(null);
     setStage("compressing");
@@ -91,8 +98,10 @@ export function ReceiptUploadSheet({
     });
 
     try {
-      const compressed = await compressReceiptImage(rawFile);
-      if (compressed.size > MAX_RECEIPT_BYTES) {
+      const pages = [];
+      for (const file of files) pages.push(await compressReceiptImage(file));
+      const compressed = await stackReceiptPhotos(pages);
+      if (compressed.size > MAX_RECEIPT_BYTES || pages.reduce((n, page) => n + page.size, 0) > MAX_RECEIPT_BYTES) {
         setStage("error");
         setErrorMessage(
           "Ukuran fotonya masih di atas 4 MB setelah dikompres. Coba foto ulang lebih dekat, atau ketik itemnya manual.",
@@ -103,7 +112,7 @@ export function ReceiptUploadSheet({
       setStage("scanning");
       const formData = new FormData();
       formData.append("roomSlug", roomSlug);
-      formData.append("image", compressed);
+      for (const page of pages) formData.append("image", page);
 
       const response = await fetch("/api/ocr", {
         method: "POST",
@@ -143,8 +152,12 @@ export function ReceiptUploadSheet({
         validation: payload.data.validation,
         receiptFile: compressed,
       });
-    } catch {
+    } catch (error) {
       setStage("error");
+      if (error instanceof Error && error.message === "IMAGE_DECODE_FAILED") {
+        setErrorMessage("Foto belum bisa digabung. Pilih JPG atau PNG, atau pindai satu foto.");
+        return;
+      }
       setErrorMessage(
         "Koneksi terputus waktu baca struk. Periksa sinyal dulu lalu foto ulang, atau ketik itemnya manual.",
       );
@@ -152,10 +165,9 @@ export function ReceiptUploadSheet({
   };
 
   const handleFileChange = (event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
+    const files = Array.from(event.target.files ?? []);
     event.target.value = "";
-    if (!file) return;
-    void processSelectedFile(file);
+    void processSelectedFile(files);
   };
 
   const isBusy = stage === "compressing" || stage === "scanning";
@@ -176,6 +188,7 @@ export function ReceiptUploadSheet({
       />
       <input
         ref={galleryInputRef}
+        multiple
         type="file"
         accept="image/jpeg,image/png,image/webp,image/heic,image/heif"
         className="hidden"
@@ -227,7 +240,7 @@ export function ReceiptUploadSheet({
             <p className="mt-1 text-xs leading-relaxed text-[#5F5A52]">
               {stage === "error"
                 ? "Coba foto ulang di tempat yang lebih terang, atau ketik itemnya manual."
-                : "Pastikan semua item, subtotal, PB1/service, dan grand total kelihatan jelas."}
+                : "Pastikan menu dan total terlihat jelas."}
             </p>
           </div>
 
@@ -273,6 +286,17 @@ export function ReceiptUploadSheet({
             </Button>
           </div>
 
+          {stage !== "error" && (
+            <div className="flex items-start gap-3 rounded-xl bg-[var(--surface-inset)] p-3">
+              <Layers size={18} strokeWidth={1.5} className="mt-0.5 shrink-0 text-[var(--ink-secondary)]" />
+              <div className="min-w-0">
+                <p className="text-sm font-medium">Struk panjang?</p>
+                <p className="mt-0.5 text-xs leading-relaxed text-[var(--ink-secondary)]">
+                  Pilih 1–4 foto berurutan dari atas. Sisakan satu baris yang sama di tiap sambungan.
+                </p>
+              </div>
+            </div>
+          )}
           <div className="receipt-divider my-2" />
 
           <div className="flex gap-2">

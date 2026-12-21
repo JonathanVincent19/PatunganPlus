@@ -36,3 +36,18 @@ describe("POST /api/ocr", () => {
     expect(mocks.extract).not.toHaveBeenCalled();
   });
 });
+
+it.each([[2, false, 200], [5, false, 400], [2, true, 400]])("memeriksa %i foto dan memanggil Gemini sekali jika valid", async (count, invalid, status) => {
+  mocks.getRoomBySlug.mockResolvedValue({ id: "test" });
+  mocks.extract.mockResolvedValue({ isReceipt: true, items: [], warnings: [], grandTotal: null,
+    subtotal: null, taxAmount: 0, serviceCharge: 0, discountAmount: 0, roundingAdjustment: 0 });
+  const body = new FormData();
+  body.append("roomSlug", "room-test");
+  for (let i = 0; i < count; i++) {
+    body.append("image", new File([new Uint8Array(invalid && i === 1 ? [0] : [255,216,255])], "a.jpg", { type: "image/jpeg" }));
+  }
+  const res = await POST(new Request("http://localhost/api/ocr", { method: "POST", body }));
+  expect(res.status).toBe(status);
+  expect(mocks.extract).toHaveBeenCalledTimes(status === 200 ? 1 : 0);
+  if (status === 200) expect(mocks.extract.mock.calls[0]?.[0]).toHaveLength(2);
+});

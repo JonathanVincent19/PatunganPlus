@@ -38,6 +38,7 @@ beforeAll(async () => {
   await db.exec(read("0005_short_room_removals.sql"));
   await db.exec(read("0006_limit_initial_room_cleanup.sql"));
   await db.exec(read("0007_bill_edit_review.sql"));
+  await db.exec(read("0008_receipt_details.sql"));
 }, 60_000);
 
 afterAll(async () => {
@@ -369,4 +370,48 @@ describe("migrasi 0007_bill_edit_review", () => {
     `);
     expect(privileges.rows).toEqual([{ anonymous: false, backend: true }]);
   });
+});
+
+it("0008 menyimpan DP dan atribut item secara atomik, menolak lintas Room", async () => {
+  const { roomId, payerId } = await createRoom("room-pesanan-001");
+  const other = await createRoom("room-pesanan-002");
+  const second = (await db.query<{id:string}>("insert into participants(room_id,name) values ($1,'B') returning id", [roomId])).rows[0]!.id;
+  const save = (participantId: string, amount: number, billId: string | null = null) =>
+    db.query<{id:string}>(`select save_bill_details($1,$2,(select bill_edit_revision from rooms where id=$1),
+      $3::jsonb,$4::jsonb,'[]',$5::jsonb,$6::jsonb) as id`,
+    [roomId, billId, JSON.stringify({ title: "Pesanan", payer: payerId, subtotal: 10000,
+      tax: 0, service: 0, discount: 0, rounding: 0, grand_total: 10000 }),
+    JSON.stringify([{ name: "Ongkir", unit_price: 10000, total_price: 10000,
+      quantity: 1, sort_order: 0, shared_fee: true }]), billId ? "[]" : null,
+    JSON.stringify([{ participantId, amount }])]);
+  await expect(save(other.payerId, 5000)).rejects.toThrow(/INVALID_PAYMENTS/);
+  await expect(save(second, 10000)).rejects.toThrow(/INVALID_PAYMENTS/);
+  const id = (await save(second, 4000)).rows[0]!.id;
+  await save(second, 3000, id);
+  await save(second, 2500, id);
+  await expect(save(other.payerId, 1000, id)).rejects.toThrow(/INVALID_PAYMENTS/);
+  expect((await db.query(`select i.shared_fee, p.amount::int, jsonb_array_length(r.bill_edit_history) as history
+    from bill_items i join bill_payments p using(bill_id) join rooms r on i.room_id=r.id where i.room_id=$1`,
+    [roomId])).rows).toEqual([{ shared_fee: true, amount: 2500, history: 1 }]);
+  await expect(db.query("delete from participants where id=$1",[second])).rejects.toThrow();
+});
+
+it("menggabungkan klaim tanpa melewati batas porsi atau melintasi Room", async () => {
+  const { roomId, payerId } = await createRoom("room-merge-001");
+  const other = await createRoom("room-merge-002");
+  const source = (await db.query<{id:string}>("insert into participants(room_id,name) values ($1,'B') returning id",[roomId])).rows[0]!.id;
+  const item = (await db.query<{id:string}>(`with b as (insert into bills(room_id,paid_by_participant_id,title)
+    values ($1,$2,'T') returning id) insert into bill_items(room_id,bill_id,name) select $1,id,'A' from b returning id`,
+    [roomId,payerId])).rows[0]!.id;
+  await db.query("insert into item_claims(room_id,bill_item_id,participant_id,share_count) values ($1,$2,$3,2),($1,$2,$4,99)",[roomId,item,payerId,source]);
+  const merge = (target:string) => db.query("select merge_guest_claims($1,bill_edit_revision,$2,$3) from rooms where id=$1", [roomId,source,target]);
+  await expect(merge(other.payerId)).rejects.toThrow(/MERGE_UNAVAILABLE/);
+  await expect(merge(payerId)).rejects.toThrow(/SHARE_LIMIT/);
+  await db.query("update item_claims set share_count=1 where participant_id=$1",[source]);
+  await db.query("insert into settlements(room_id,from_participant_id,to_participant_id,amount,is_paid) values ($1,$2,$3,100,true)",[roomId,source,payerId]);
+  await expect(merge(payerId)).rejects.toThrow(/MERGE_UNAVAILABLE/);
+  await db.query("update settlements set is_paid=false where room_id=$1",[roomId]);
+  await merge(payerId);
+  expect((await db.query("select participant_id,share_count from item_claims where room_id=$1",[roomId])).rows)
+    .toEqual([{participant_id:payerId,share_count:3}]);
 });

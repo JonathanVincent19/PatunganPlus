@@ -97,7 +97,8 @@ export function ParticipantOrdersSheet({
       groups.push({
         billId: bill.id,
         billTitle: bill.title,
-        payerName: participantMap.get(bill.paidByParticipantId)?.name ?? "Peserta",
+        payerName: [bill.paidByParticipantId, ...(bill.additionalPayments ?? []).map(p => p.participantId)]
+          .map(id => participantMap.get(id)?.name ?? "Peserta").join(", "),
         items: claimedItems,
         taxShare: breakdown?.taxShare ?? 0,
         serviceShare: breakdown?.serviceShare ?? 0,

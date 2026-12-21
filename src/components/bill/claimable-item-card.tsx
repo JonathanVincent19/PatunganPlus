@@ -125,6 +125,7 @@ export function ClaimableItemCard({
             ) : null}
           </div>
 
+          {item.notes && <p className="mt-1 text-xs break-words text-[var(--ink-secondary)]">{item.notes}</p>}
           <p
             className={cn(
               "mt-0.5 text-xs leading-snug",

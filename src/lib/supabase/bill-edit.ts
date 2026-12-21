@@ -33,6 +33,10 @@ export async function persistCheckedBill(
       return { ok: false, error: "Pilihan peserta tidak valid untuk Room ini." };
     }
   }
+  if (draft.additionalPayments?.some(p => !participants.has(p.participantId))) {
+    return { ok: false, error: "Pembayar DP tidak terdaftar di Room ini." };
+  }
+  if (bill.additionalPayments?.length && !draft.additionalPayments) return billEditConflict;
   const totals = computeBillTotals(draft);
   const edited = buildEditedBill(bill, { ...draft, ...totals }, draft.items, owners);
   const paidChanges = getPaidTransferChanges(snapshot, edited);
@@ -40,10 +44,28 @@ export async function persistCheckedBill(
     return { ok: true, data: { paidChanges } };
   }
 
-  const { data, error } = await getSupabaseAdmin().rpc("edit_bill_checked", {
-    p_room_id: snapshot.room.id,
-    p_bill_id: bill.id,
-    p_revision: revision,
+  return writeBill(snapshot.room.id, draft, !!snapshot.room.billEditHistory, owners, paidChanges);
+}
+
+export function requiresDetails(draft: SaveBillInput) {
+  return !!draft.additionalPayments?.length || draft.items.some(item =>
+    !!item.notes || item.sharedFee || item.isTaxable === false || item.hasService === false);
+}
+
+export async function writeBill(
+  roomId: string, draft: SaveBillInput, supportsDetails: boolean,
+  owners = new Map<number, { participantId: string; shareCount: number }[]>(),
+  paidChanges: PaidTransferChange[] = [],
+): Promise<ActionResult<BillEditResult>> {
+  if (!supportsDetails && requiresDetails(draft)) {
+    return { ok: false, error: "Fitur rincian struk belum tersedia di server ini." };
+  }
+  const totals = computeBillTotals(draft);
+  const { data, error } = await getSupabaseAdmin().rpc(supportsDetails ? "save_bill_details" : "edit_bill_checked", {
+    p_room_id: roomId,
+    p_bill_id: draft.billId ?? null,
+    p_revision: draft.expectedRevision ?? null,
+    ...(supportsDetails ? { p_payments: draft.additionalPayments ?? [] } : {}),
     p_bill: {
       title: draft.title,
       payer: draft.paidByParticipantId,
@@ -62,6 +84,8 @@ export async function persistCheckedBill(
       unit_price: item.unitPrice,
       total_price: item.totalPrice,
       sort_order: index,
+      notes: item.notes,
+      shared_fee: item.sharedFee, is_taxable: item.isTaxable, has_service: item.hasService,
     })),
     p_claims: Array.from(owners, ([position, group]) => ({ position, owners: group })),
     p_notice: paidChanges.length ? paidChanges : null,

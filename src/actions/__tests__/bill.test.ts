@@ -138,3 +138,29 @@ describe("saveBillAction", () => {
     expect(limited).not.toBeNull();
   });
 });
+
+it("menyimpan rincian paket, ongkir dan DP bersama dalam satu RPC", async () => {
+  mocks.getRoomBySlug.mockResolvedValue({ ...ROOM, billEditHistory: [] });
+  const additionalPayments = [{ participantId: FILE_UUID, amount: 1000 }];
+  const result = await saveBillAction(input({
+    additionalPayments,
+    items: [
+      { name: "Paket", quantity: 1, notes: "Tehbotol", unitPrice: 20000, totalPrice: 20000 },
+      { name: "Ongkir", quantity: 1, sharedFee: true, unitPrice: 1000, totalPrice: 1000 },
+    ],
+  }));
+  expect(result.ok).toBe(true);
+  expect(mocks.rpc).toHaveBeenCalledWith("save_bill_details", expect.objectContaining({
+    p_payments: additionalPayments,
+    p_items: [expect.objectContaining({notes:"Tehbotol"}),expect.objectContaining({shared_fee:true})],
+    p_bill: expect.objectContaining({grand_total:21000}),
+  }));
+});
+it("menolak DP duplikat, melebihi tagihan atau seluruh item bebas pajak saat ada PB1", async () => {
+  for (const override of [
+    { additionalPayments: [{participantId:PAYER_ID, amount:100}] },
+    { additionalPayments: [{participantId:FILE_UUID, amount:10000}] },
+    { taxAmount: 10, items: [{ name: "Ongkir", sharedFee:true, quantity:1, unitPrice:500, totalPrice:500 }] },
+  ]) expect((await saveBillAction(input(override))).ok).toBe(false);
+  expect(mocks.rpc).not.toHaveBeenCalled();
+});

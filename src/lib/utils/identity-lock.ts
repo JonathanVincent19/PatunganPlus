@@ -58,12 +58,14 @@ export function getIdentityState(
 export function getActiveParticipantIds(
   bills: ReadonlyArray<{
     paidByParticipantId: string;
+    additionalPayments?: ReadonlyArray<{participantId: string}>;
     items: ReadonlyArray<{ claims: ReadonlyArray<{ participantId: string }> }>;
   }>,
 ): Set<string> {
   const ids = new Set<string>();
   for (const bill of bills) {
     ids.add(bill.paidByParticipantId);
+    for (const payment of bill.additionalPayments ?? []) ids.add(payment.participantId);
     for (const item of bill.items) {
       for (const claim of item.claims) ids.add(claim.participantId);
     }

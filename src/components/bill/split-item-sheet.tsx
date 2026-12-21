@@ -51,7 +51,7 @@ export function SplitItemSheet({
     if (index >= 0) {
       const items = [
         ...bill.items.slice(0, index),
-        ...parts.map((part, offset) => ({ ...part, name: item.name, id: offset === 0 ? item.id : undefined })),
+        ...parts.map((part, offset) => ({ ...part, notes: item.notes, sharedFee: item.sharedFee, isTaxable: item.isTaxable, hasService: item.hasService, name: item.name, id: offset === 0 ? item.id : undefined })),
         ...bill.items.slice(index + 1),
       ];
       const assigned = new Map(owners.map((group, offset) => [index + offset, group.map((participantId) => ({

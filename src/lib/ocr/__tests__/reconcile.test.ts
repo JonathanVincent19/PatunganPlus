@@ -237,3 +237,27 @@ describe("reconcileOcrResult: nominal di luar batas", () => {
     expect(reconcileOcrResult(makeValidReceipt()).ok).toBe(true);
   });
 });
+
+describe("struk Indonesia", () => {
+  it("McD Pasir Koja: enam harga sudah mencakup PB1 + PPN", () => {
+    const items = ([
+      ["Reusable Bag Hitam (+)", 1, 5000, ""],
+      ["Promo PaNas 2 Krispy M", 2, 55000, "2 Tehbotol Kotak"],
+      ["Promo PaNas 2 Spicy M", 1, 27500, "1 Tehbotol Kotak"],
+      ["Add On McFlurry Oreo", 1, 5000, ""],
+      ["Promo PaNas 2 Spicy M", 3, 82500, "3 Fruit Tea Blackcurrant"],
+      ["Takeaway Charge (+)", 1, 2000, ""],
+    ] as const).map(([name, quantity, totalPrice, notes]) =>
+      ({ name, quantity, totalPrice, notes, unitPrice: totalPrice / quantity }));
+    const result = reconcileOcrResult(makeValidReceipt({ items, subtotal: 160853,
+      taxAmount: 15454 + 693, serviceCharge: 0, discountAmount: 0, grandTotal: 177000 }));
+    expect(result).toMatchObject({ ok: true, data: {
+      draft: { grandTotal: 177000, taxAmount: 0 },
+      validation: { warnings: [], hasSubtotalMismatch: false, hasGrandTotalMismatch: false },
+    } });
+  });
+  it("tidak menghapus pajak ketika diskon mengimbanginya", () => {
+    expect(reconcileOcrResult(makeValidReceipt({ serviceCharge: 0, discountAmount: 6000,
+      grandTotal: 60000 }))).toMatchObject({ data: { draft: { taxAmount: 6000, discountAmount: 6000 } } });
+  });
+});

@@ -1,5 +1,7 @@
 "use client";
 
+import { calculateRoomBalances } from "@/lib/engine";
+import { toEngineBills } from "@/lib/utils/bill-edit";
 import * as React from "react";
 import { ArrowRight } from "lucide-react";
 import { RupiahText } from "@/components/ui/rupiah-text";
@@ -38,6 +40,7 @@ export function MediatorExplainerSheet({
   onClose,
 }: MediatorExplainerSheetProps) {
   const { rawGroups, rawTransferCount } = React.useMemo(() => {
+    if (!open) return { rawGroups: [], rawTransferCount: 0 };
     const splitByBillId = new Map(
       settlementResult.billResults.map((result) => [result.billId, result]),
     );
@@ -49,19 +52,16 @@ export function MediatorExplainerSheet({
       const splitResult = splitByBillId.get(bill.id);
       if (!splitResult) continue;
 
-      const payerName = participantMap.get(bill.paidByParticipantId)?.name ?? "Pembayar";
+      const payerName = [bill.paidByParticipantId, ...(bill.additionalPayments ?? []).map(p => p.participantId)]
+        .map(id => participantMap.get(id)?.name ?? "Pembayar").join(", ");
       const debts: RawBillDebtItem[] = [];
-
-      for (const [participantId, breakdown] of Object.entries(splitResult.participantBreakdowns)) {
-        if (participantId === bill.paidByParticipantId || breakdown.total <= 0) {
-          continue;
-        }
-        const fromName = participantMap.get(participantId)?.name ?? "Peserta";
+      const perBill = calculateRoomBalances(Array.from(participantMap.values()), toEngineBills([bill]));
+      for (const transfer of perBill.transfers) {
         debts.push({
-          key: `${bill.id}:${participantId}`,
-          fromName,
-          toName: payerName,
-          amount: breakdown.total,
+          key: `${bill.id}:${transfer.fromParticipantId}:${transfer.toParticipantId}`,
+          fromName: participantMap.get(transfer.fromParticipantId)?.name ?? "Peserta",
+          toName: participantMap.get(transfer.toParticipantId)?.name ?? "Pembayar",
+          amount: transfer.amount,
         });
         count += 1;
       }
@@ -77,7 +77,7 @@ export function MediatorExplainerSheet({
     }
 
     return { rawGroups: groups, rawTransferCount: count };
-  }, [bills, settlementResult.billResults, participantMap]);
+  }, [open, bills, settlementResult.billResults, participantMap]);
 
   return (
     <BottomSheet

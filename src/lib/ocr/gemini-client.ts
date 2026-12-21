@@ -1,4 +1,5 @@
 import "server-only";
+import { normalizeReceipt } from "./normalize";
 import { GoogleGenAI } from "@google/genai";
 import { getServerEnv } from "@/lib/env";
 import { INDONESIAN_RECEIPT_OCR_PROMPT } from "@/lib/ocr/prompt";
@@ -8,6 +9,8 @@ import {
   type AllowedReceiptMimeType,
   type GeminiReceiptRaw,
 } from "@/lib/validators/ocr";
+
+type ReceiptImage = { mimeType: AllowedReceiptMimeType; data: string };
 
 const OCR_TOTAL_TIMEOUT_MS = 25_000;
 const RETRY_DELAYS_MS = [700, 1_500] as const;
@@ -43,8 +46,7 @@ async function callGeminiWithRemainingBudget(
   ai: GoogleGenAI,
   params: {
     model: string;
-    mimeType: AllowedReceiptMimeType;
-    base64Image: string;
+    images: ReceiptImage[];
     responseJsonSchema: Record<string, unknown>;
   },
   remainingMs: number,
@@ -70,12 +72,7 @@ async function callGeminiWithRemainingBudget(
             role: "user",
             parts: [
               { text: INDONESIAN_RECEIPT_OCR_PROMPT },
-              {
-                inlineData: {
-                  mimeType: params.mimeType,
-                  data: params.base64Image,
-                },
-              },
+              ...params.images.map(inlineData => ({ inlineData })),
             ],
           },
         ],
@@ -100,10 +97,7 @@ async function callGeminiWithRemainingBudget(
  * mengekstrak foto struk Indonesia. Model dibaca dari env `GEMINI_OCR_MODEL`,
  * dilengkapi retry otomatis untuk lonjakan trafik sementara (HTTP 503/429).
  */
-export async function extractReceiptWithGemini(params: {
-  base64Image: string;
-  mimeType: AllowedReceiptMimeType;
-}): Promise<GeminiReceiptRaw> {
+export async function extractReceiptWithGemini(images: ReceiptImage[]): Promise<GeminiReceiptRaw> {
   const env = getServerEnv();
   if (!env.GEMINI_API_KEY) {
     throw new OcrClientError(
@@ -133,8 +127,7 @@ export async function extractReceiptWithGemini(params: {
         ai,
         {
           model: env.GEMINI_OCR_MODEL,
-          mimeType: params.mimeType,
-          base64Image: params.base64Image,
+          images,
           responseJsonSchema,
         },
         remainingMs,
@@ -185,7 +178,7 @@ export async function extractReceiptWithGemini(params: {
     );
   }
 
-  const validated = geminiReceiptRawSchema.safeParse(parsedJson);
+  const validated = geminiReceiptRawSchema.safeParse(normalizeReceipt(parsedJson));
   if (!validated.success) {
     throw new OcrClientError(
       "OCR_PARSE_FAILED",

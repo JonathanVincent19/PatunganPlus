@@ -1,3 +1,4 @@
+import { allocateProportional } from "./allocate";
 import { calculateBillSplit } from "./bill-split";
 import { assertSafeInteger, FinancialEngineError } from "./errors";
 import type {
@@ -58,9 +59,8 @@ export function simplifyDebts(
     if (b.remaining !== a.remaining) {
       return b.remaining - a.remaining;
     }
-    if (a.participantId < b.participantId) return -1;
-    if (a.participantId > b.participantId) return 1;
-    return 0;
+    // ID sudah divalidasi unik.
+    return a.participantId < b.participantId ? -1 : 1;
   };
 
   const transfers: SimplifiedTransfer[] = [];
@@ -69,20 +69,15 @@ export function simplifyDebts(
     creditors.sort(compareDesc);
     debtors.sort(compareDesc);
 
-    const topCreditor = creditors[0];
-    const topDebtor = debtors[0];
-    if (!topCreditor || !topDebtor) {
-      break;
-    }
-
+    // Kedua antrean tidak kosong dan hanya menyimpan sisa positif.
+    const topCreditor = creditors[0]!;
+    const topDebtor = debtors[0]!;
     const amount = Math.min(topCreditor.remaining, topDebtor.remaining);
-    if (amount > 0) {
-      transfers.push({
-        fromParticipantId: topDebtor.participantId,
-        toParticipantId: topCreditor.participantId,
-        amount,
-      });
-    }
+    transfers.push({
+      fromParticipantId: topDebtor.participantId,
+      toParticipantId: topCreditor.participantId,
+      amount,
+    });
 
     topCreditor.remaining -= amount;
     topDebtor.remaining -= amount;
@@ -117,15 +112,9 @@ export function calculateRoomBalances(
     participantIds.push(participant.id);
   }
 
-  const totalPaidMap: Record<string, Rupiah> = {};
-  const unclaimedPaidMap: Record<string, Rupiah> = {};
-  const totalOwedMap: Record<string, Rupiah> = {};
-
-  for (const pid of participantIds) {
-    totalPaidMap[pid] = 0;
-    unclaimedPaidMap[pid] = 0;
-    totalOwedMap[pid] = 0;
-  }
+  const ledger = new Map(participantIds.map(id => [id, {
+    totalPaid: 0, unclaimedPaidAmount: 0, totalOwed: 0,
+  }]));
 
   const seenBillIds = new Set<string>();
   const uniquePayers = new Set<string>();
@@ -150,24 +139,34 @@ export function calculateRoomBalances(
       isComplete = false;
     }
 
-    totalPaidMap[bill.paidByParticipantId] =
-      (totalPaidMap[bill.paidByParticipantId] ?? 0) + split.grandTotal;
-    unclaimedPaidMap[bill.paidByParticipantId] =
-      (unclaimedPaidMap[bill.paidByParticipantId] ?? 0) + split.unclaimedTotal;
-
-    for (const pid of participantIds) {
-      const breakdown = split.participantBreakdowns[pid];
-      if (breakdown) {
-        totalOwedMap[pid] = (totalOwedMap[pid] ?? 0) + breakdown.total;
+    const payments = new Map([[bill.paidByParticipantId, split.grandTotal]]);
+    let remainder = split.grandTotal;
+    for (const { participantId, amount } of bill.additionalPayments ?? []) {
+      if (!participantSet.has(participantId)) throw new FinancialEngineError("UNKNOWN_PARTICIPANT", "Pembayar DP tidak terdaftar.");
+      if (payments.has(participantId)) throw new FinancialEngineError("DUPLICATE_ID", "Pembayar ganda.");
+      if (assertSafeInteger(amount, "DP") <= 0 || amount >= remainder) {
+        throw new FinancialEngineError("GRAND_TOTAL_MISMATCH", "Nominal DP tidak sesuai.");
       }
+      remainder -= amount;
+      payments.set(participantId, amount);
+      uniquePayers.add(participantId);
+    }
+    payments.set(bill.paidByParticipantId, remainder);
+    const held = split.unclaimedTotal ? allocateProportional(split.unclaimedTotal,
+      Array.from(payments, ([id, weight]) => ({ id, weight }))) : {};
+    for (const [pid, amount] of payments) {
+      const account = ledger.get(pid)!;
+      account.totalPaid += amount;
+      account.unclaimedPaidAmount += held[pid] ?? 0;
+    }
+    for (const [pid, breakdown] of Object.entries(split.participantBreakdowns)) {
+      ledger.get(pid)!.totalOwed += breakdown.total;
     }
   }
 
   const participantBalances: ParticipantBalanceSummary[] = participantIds.map((pid) => {
-    const totalPaid = totalPaidMap[pid] ?? 0;
-    const unclaimedPaidAmount = unclaimedPaidMap[pid] ?? 0;
+    const { totalPaid, unclaimedPaidAmount, totalOwed } = ledger.get(pid)!;
     const effectivePaid = totalPaid - unclaimedPaidAmount;
-    const totalOwed = totalOwedMap[pid] ?? 0;
     const netBalance = effectivePaid - totalOwed;
 
     return {

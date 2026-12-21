@@ -101,24 +101,14 @@ export function allocateProportional(
     return a.id < b.id ? -1 : 1;
   });
 
-  for (let i = 0; i < leftover; i += 1) {
-    const target = sorted[i];
-    if (target) {
-      target.quotient += 1n;
-    }
-  }
+  for (const target of sorted.slice(0, leftover)) target.quotient += 1n;
 
-  const candidateMap = new Map<string, RemainderCandidate>();
-  for (const candidate of candidates) {
-    candidateMap.set(candidate.id, candidate);
-  }
-
+  // sorted adalah salinan dangkal. candidates tetap dalam urutan penerima asal.
   const result: Record<string, Rupiah> = {};
-  for (const entry of entries) {
-    const candidate = candidateMap.get(entry.id);
-    const rawNumber = Number(candidate?.quotient ?? 0n);
+  for (const candidate of candidates) {
+    const rawNumber = Number(candidate.quotient);
     const signed = isNegative ? -rawNumber : rawNumber;
-    result[entry.id] = signed === 0 ? 0 : signed;
+    result[candidate.id] = signed === 0 ? 0 : signed;
   }
 
   return result;

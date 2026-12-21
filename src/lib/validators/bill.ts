@@ -28,6 +28,10 @@ export function isReceiptPathForRoom(path: string, roomId: string): boolean {
 }
 
 export const billItemInputSchema = z.object({
+  notes: z.string().trim().max(240).optional(),
+  isTaxable: z.boolean().optional(),
+  hasService: z.boolean().optional(),
+  sharedFee: z.boolean().optional(),
   id: uuidSchema.optional(),
   name: z
     .string()
@@ -52,6 +56,9 @@ export const saveBillSchema = z
     roomSlug: roomSlugSchema,
     billId: uuidSchema.optional(),
     paidByParticipantId: uuidSchema,
+    additionalPayments: z.array(z.object({
+      participantId: uuidSchema, amount: z.number().int().positive().max(MAX_BILL_GRAND_TOTAL),
+    })).max(MAX_PARTICIPANTS_PER_ROOM - 1).optional(),
     title: z
       .string()
       .trim()
@@ -98,6 +105,16 @@ export const saveBillSchema = z
         message: `Total struk maksimal Rp ${MAX_BILL_GRAND_TOTAL.toLocaleString("id-ID")}.`,
       });
       return;
+    }
+    if ((data.taxAmount && !data.items.some(i => !i.sharedFee && i.isTaxable !== false))
+      || (data.serviceCharge && !data.items.some(i => !i.sharedFee && i.hasService !== false))) {
+      ctx.addIssue({ code: "custom", path: ["items"], message: "Pilih item yang dikenai pajak atau service." });
+    }
+    const payments = data.additionalPayments ?? [];
+    if (new Set([data.paidByParticipantId, ...payments.map(p => p.participantId)].map(id => id.toLowerCase())).size !== payments.length + 1 ||
+        (payments.length && payments.reduce((sum, p) => sum + p.amount, 0) >= totals.grandTotal)) {
+      ctx.addIssue({ code: "custom", path: ["additionalPayments"],
+        message: "Pembayar harus berbeda dan total DP harus kurang dari total struk." });
     }
     if (data.discountAmount > totals.maxAllowedDiscount) {
       ctx.addIssue({

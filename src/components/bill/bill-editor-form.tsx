@@ -5,6 +5,10 @@ import { useRouter } from "next/navigation";
 import {
   AlertTriangle,
   Camera,
+  Check,
+  CheckCircle2,
+  SlidersHorizontal,
+  Wallet,
   ChevronDown,
   ChevronUp,
   ImageIcon,
@@ -12,6 +16,7 @@ import {
   Plus,
   Trash2,
 } from "lucide-react";
+import { receiptFingerprint } from "@/lib/utils/receipt-review";
 import { saveBillAction } from "@/actions/bill";
 import type { ActionResult } from "@/actions/types";
 import type { SaveBillInput } from "@/lib/validators/bill";
@@ -28,8 +33,33 @@ import type { BillItemRecord, BillRecord, PaidTransferChange, ParticipantRecord 
 import { computeBillTotals } from "@/lib/validators/bill";
 import type { OcrDraftBill, OcrValidationSummary } from "@/lib/validators/ocr";
 
+function EditorCheckbox({ checked, disabled, onChange, children }: {
+  checked: boolean;
+  disabled?: boolean;
+  onChange: (checked: boolean) => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <label className="flex min-h-11 cursor-pointer items-center gap-3 py-2 text-sm leading-snug has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-60">
+      <span className="relative flex size-5 shrink-0 items-center justify-center">
+        <input type="checkbox" checked={checked} disabled={disabled}
+          onChange={event => onChange(event.target.checked)}
+          className="peer absolute inset-0 size-full cursor-pointer opacity-0" />
+        <span aria-hidden="true" className="pointer-events-none flex size-5 items-center justify-center rounded-md border border-[var(--border-strong)] bg-[var(--card)] text-transparent transition-colors peer-checked:border-[var(--primary)] peer-checked:bg-[var(--primary)] peer-checked:text-white peer-focus-visible:ring-2 peer-focus-visible:ring-[var(--primary)] peer-focus-visible:ring-offset-2">
+          <Check size={14} strokeWidth={2.5} />
+        </span>
+      </span>
+      <span className="min-w-0 flex-1">{children}</span>
+    </label>
+  );
+}
+
 interface DraftBillItem {
   localKey: string;
+  notes?: string;
+  isTaxable?: boolean;
+  hasService?: boolean;
+  sharedFee?: boolean;
   id?: string;
   name: string;
   quantity: number;
@@ -45,6 +75,8 @@ interface BillEditorFormProps {
   roomSlug: string;
   participants: ParticipantRecord[];
   defaultPayerId?: string | null;
+  supportsDetails?: boolean;
+  existingBills?: BillRecord[];
   initialBill?: BillRecord | null;
   ocrDraft?: OcrDraftBill | null;
   ocrValidation?: OcrValidationSummary | null;
@@ -105,6 +137,8 @@ export function BillEditorForm({
   roomSlug,
   participants,
   defaultPayerId = null,
+  supportsDetails = false,
+  existingBills = [],
   initialBill,
   ocrDraft,
   ocrValidation,
@@ -130,6 +164,8 @@ export function BillEditorForm({
         ? defaultPayerId
         : participants[0]?.id ?? ""),
   );
+  const [additionalPayments, setPayments] = React.useState(initialBill?.additionalPayments ?? []);
+  const [useVoucher, setUseVoucher] = React.useState(false);
   const [items, setItems] = React.useState<DraftBillItem[]>(() => {
     if (initialBill && initialBill.items.length > 0) {
       return initialBill.items.map((item, idx) => {
@@ -137,6 +173,10 @@ export function BillEditorForm({
         return {
           localKey: item.id || `existing-${idx}`,
           id: item.id,
+          notes: item.notes || undefined,
+          isTaxable: supportsDetails ? item.isTaxable : undefined,
+          hasService: supportsDetails ? item.hasService : undefined,
+          sharedFee: supportsDetails ? item.sharedFee : undefined,
           name: item.name,
           quantity: item.quantity,
           quantityInput: String(item.quantity),
@@ -151,7 +191,11 @@ export function BillEditorForm({
       return ocrDraft.items.map((item, idx) => {
         const isMismatch = item.quantity * item.unitPrice !== item.totalPrice;
         return {
-          localKey: `ocr-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+          notes: item.notes || undefined,
+          localKey: `ocr-${idx}`,
+          isTaxable: supportsDetails ? item.isTaxable : undefined,
+          hasService: supportsDetails ? item.hasService : undefined,
+          sharedFee: supportsDetails ? item.sharedFee : undefined,
           name: item.name,
           quantity: item.quantity,
           quantityInput: String(item.quantity),
@@ -162,7 +206,7 @@ export function BillEditorForm({
         };
       });
     }
-    return [createEmptyItem(1)];
+    return [{ ...createEmptyItem(1), localKey: "first" }];
   });
 
   const [taxAmount, setTaxAmount] = React.useState(
@@ -171,7 +215,7 @@ export function BillEditorForm({
   const [serviceCharge, setServiceCharge] = React.useState(
     initialBill?.serviceCharge ?? ocrDraft?.serviceCharge ?? 0,
   );
-  const [discountAmount, setDiscountAmount] = React.useState(
+  const [baseDiscount, setDiscountAmount] = React.useState(
     initialBill?.discountAmount ?? ocrDraft?.discountAmount ?? 0,
   );
   const [roundingInput, setRoundingInput] = React.useState(() => {
@@ -207,6 +251,8 @@ export function BillEditorForm({
     return () => URL.revokeObjectURL(url);
   }, [pendingReceiptFile]);
 
+  const voucher = useVoucher ? ocrValidation?.paymentVoucher ?? 0 : 0;
+  const discountAmount = baseDiscount + voucher;
   const roundingAdjustment = parseSignedInt(roundingInput);
   const totals = computeBillTotals({
     items,
@@ -216,6 +262,18 @@ export function BillEditorForm({
     roundingAdjustment,
   });
 
+  const remainder = totals.grandTotal - additionalPayments.reduce((sum, p) => sum + p.amount, 0);
+  const invalidPayment = additionalPayments.length > 0 && (remainder <= 0 || additionalPayments.some(p =>
+    !p.amount || p.participantId === paidByParticipantId || !participants.some(person => person.id === p.participantId)));
+  const invalidBasis = (taxAmount > 0 && !items.some(i => !i.sharedFee && i.isTaxable !== false))
+    || (serviceCharge > 0 && !items.some(i => !i.sharedFee && i.hasService !== false));
+  const printedTotal = ocrValidation?.receiptGrandTotal;
+  const delta = printedTotal == null ? null : totals.grandTotal - printedTotal;
+  const needsReview = !!ocrValidation && delta !== 0;
+  const fingerprint = receiptFingerprint({ title, items, grandTotal: totals.grandTotal });
+  const duplicate = !initialBill && existingBills.some(b => receiptFingerprint(b) === fingerprint);
+  const [approval, setApproval] = React.useState("");
+  const approved = approval === fingerprint;
   const isDiscountExceeded = discountAmount > totals.maxAllowedDiscount;
   const isGrandTotalNegative = totals.grandTotal < 0;
 
@@ -294,6 +352,7 @@ export function BillEditorForm({
     event.preventDefault();
     setErrorMessage(null);
 
+    if (invalidBasis || invalidPayment || (needsReview && !approved)) return;
     const cleanedTitle = title.trim();
     if (!cleanedTitle) {
       setErrorMessage("Judul struk wajib diisi.");
@@ -308,6 +367,8 @@ export function BillEditorForm({
     const cleanedItems = items
       .map((item) => ({
         id: item.id,
+        notes: supportsDetails ? item.notes : undefined,
+        isTaxable: item.isTaxable, hasService: item.hasService, sharedFee: item.sharedFee,
         name: item.name.trim(),
         quantity: item.quantity,
         unitPrice: item.unitPrice,
@@ -365,6 +426,7 @@ export function BillEditorForm({
         billId: initialBill?.id,
         expectedRevision,
         paidByParticipantId,
+        additionalPayments,
         title: cleanedTitle,
         receiptImagePath: uploadedReceiptPath,
         taxAmount,
@@ -451,70 +513,91 @@ export function BillEditorForm({
     );
   }
 
-  const hasOcrWarnings = Boolean(
-    ocrValidation &&
-      (ocrValidation.hasSubtotalMismatch ||
-        ocrValidation.hasGrandTotalMismatch ||
-        ocrValidation.confidence !== "high" ||
-        ocrValidation.warnings.length > 0),
-  );
-
+  const warnings = ocrValidation?.reviewWarnings ?? ocrValidation?.warnings ?? [];
+  const subtotalWarning = ocrValidation?.hasSubtotalMismatch &&
+    totals.subtotal !== ocrValidation.receiptSubtotal;
+  const hasOcrWarnings = ocrValidation &&
+    (subtotalWarning || ocrValidation.confidence !== "high" || warnings.length > 0);
+  const components = [
+    ["taxAmount", "Pajak", taxAmount, setTaxAmount],
+    ["serviceCharge", "Service", serviceCharge, setServiceCharge],
+    ["discountAmount", "Diskon", baseDiscount, setDiscountAmount],
+  ] as const;
   return (
-    <form onSubmit={handleSubmit} className="space-y-4">
+    <form onSubmit={handleSubmit} onChangeCapture={() => setApproval("")} className="space-y-4">
       {ocrValidation ? (
-        <div className="space-y-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface-inset)] px-3 py-2 text-xs">
-            <span className="font-medium text-[var(--foreground)]">
-              Hasil scan AI · Keyakinan{" "}
-              <span className="font-semibold">
-                {ocrValidation.confidence === "high"
-                  ? "tinggi"
-                  : ocrValidation.confidence === "medium"
-                    ? "sedang"
-                    : "rendah"}
+        <div className="space-y-3">
+          <section className="overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--background)]" aria-label="Hasil pindai struk">
+            <div className="flex items-center justify-between gap-2 px-4 pt-3">
+              <span className="text-xs font-medium text-[var(--ink-secondary)]">Hasil scan AI</span>
+              <span className="text-xs text-[var(--ink-secondary)]">
+                Keyakinan {ocrValidation.confidence === "high" ? "tinggi" : ocrValidation.confidence === "medium" ? "sedang" : "rendah"}
               </span>
-            </span>
-            <div className="flex items-center gap-2">
-              {localReceiptUrl ? (
-                <button
-                  type="button"
-                  onClick={() => setShowReceiptPreview((prev) => !prev)}
-                  className="inline-flex cursor-pointer items-center gap-1 font-medium text-[var(--primary)] hover:underline"
-                >
-                  <ImageIcon className="h-3.5 w-3.5" strokeWidth={1.5} />
-                  {showReceiptPreview ? "Tutup foto" : "Cek foto"}
-                  {showReceiptPreview ? (
-                    <ChevronUp className="h-3.5 w-3.5" strokeWidth={1.5} />
-                  ) : (
-                    <ChevronDown className="h-3.5 w-3.5" strokeWidth={1.5} />
-                  )}
-                </button>
-              ) : null}
-              {onRescanRequest ? (
-                <button
-                  type="button"
-                  onClick={onRescanRequest}
-                  disabled={isPending}
-                  className="inline-flex cursor-pointer items-center gap-1 font-medium text-[var(--ink-secondary)] hover:text-[var(--foreground)]"
-                >
-                  <Camera className="h-3.5 w-3.5" strokeWidth={1.5} />
-                  Scan ulang
-                </button>
-              ) : null}
             </div>
-          </div>
-
-          {showReceiptPreview && localReceiptUrl ? (
+            {printedTotal != null && (
+              <div className="px-4 pb-3 pt-2">
+                <p className="text-xs text-[var(--ink-secondary)]">Total di struk</p>
+                <RupiahText amount={printedTotal} className="mt-1 text-2xl font-semibold" />
+                <div className="mt-2 flex items-center gap-1.5 text-xs font-medium" aria-live="polite">
+                  {delta === 0 ? <><CheckCircle2 size={15} className="text-[var(--primary)]" /><span className="text-[var(--primary)]">Total sudah cocok</span></> :
+                    <><AlertTriangle size={15} className="text-[var(--warning)]" /><span className="text-[var(--warning)]">Periksa selisih <RupiahText amount={Math.abs(delta ?? 0)} /></span></>}
+                </div>
+              </div>
+            )}
+            {(components.some(([key, , value]) => {
+              const printed = ocrValidation.printed?.[key];
+              return !!printed && (!value || value === printed);
+            }) || !!ocrValidation.paymentVoucher) && (
+              <div className="border-t border-dashed border-[var(--border)] px-4 py-1">
+                {components.map(([key, label, value, setAmount]) => {
+                  const printed = ocrValidation.printed?.[key];
+                  if (!printed || (value && value !== printed)) return null;
+                  return (
+                    <EditorCheckbox key={key} checked={value === 0} disabled={isPending}
+                      onChange={checked => setAmount(checked ? 0 : printed)}>
+                      <span className="flex flex-wrap items-baseline justify-between gap-x-2 font-medium">
+                        <span>{label} tercetak</span><RupiahText amount={printed} />
+                      </span>
+                      <span className="mt-0.5 block text-xs text-[var(--ink-secondary)]">Sudah termasuk harga menu</span>
+                    </EditorCheckbox>
+                  );
+                })}
+                {!!ocrValidation.paymentVoucher && (
+                  <EditorCheckbox checked={useVoucher} disabled={isPending} onChange={setUseVoucher}>
+                    <span className="flex flex-wrap items-baseline justify-between gap-x-2 font-medium">
+                      <span>Voucher pembayaran</span><RupiahText amount={ocrValidation.paymentVoucher} />
+                    </span>
+                    <span className="mt-0.5 block text-xs text-[var(--ink-secondary)]">Potong tagihan grup</span>
+                  </EditorCheckbox>
+                )}
+              </div>
+            )}
+            {(localReceiptUrl || onRescanRequest) && (
+              <div className="flex flex-wrap items-center gap-1 border-t border-[var(--border)] px-2 py-1">
+                {localReceiptUrl && (
+                  <Button type="button" variant="ghost" size="sm" aria-expanded={showReceiptPreview}
+                    onClick={() => setShowReceiptPreview(prev => !prev)} className="flex-1 text-[var(--primary)]">
+                    <ImageIcon strokeWidth={1.5} />
+                    {showReceiptPreview ? "Tutup foto" : "Cek foto"}
+                    {showReceiptPreview ? <ChevronUp /> : <ChevronDown />}
+                  </Button>
+                )}
+                {onRescanRequest && (
+                  <Button type="button" variant="ghost" size="sm" disabled={isPending}
+                    onClick={onRescanRequest} className="flex-1">
+                    <Camera strokeWidth={1.5} /> Scan ulang
+                  </Button>
+                )}
+              </div>
+            )}
+          </section>
+          {showReceiptPreview && localReceiptUrl && (
             <div className="overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--card)] p-2">
               {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
-                src={localReceiptUrl}
-                alt="Foto struk yang dipindai"
-                className="mx-auto max-h-60 w-full object-contain"
-              />
+              <img src={localReceiptUrl} alt="Foto struk yang dipindai"
+                className="mx-auto max-h-80 w-full object-contain" />
             </div>
-          ) : null}
-
+          )}
           {hasOcrWarnings ? (
             <div
               role="alert"
@@ -528,27 +611,12 @@ export function BillEditorForm({
                 <span>Periksa angka struk sebelum menyimpan</span>
               </div>
 
-              {ocrValidation.hasSubtotalMismatch && ocrValidation.receiptSubtotal !== null ? (
-                <p className="font-mono-num pl-6 text-[11px]">
-                  Selisih subtotal: item {formatRupiah(ocrValidation.computedItemsSubtotal)} vs
-                  struk {formatRupiah(ocrValidation.receiptSubtotal)} (
-                  {ocrValidation.subtotalDelta > 0 ? "+" : ""}
-                  {formatRupiah(ocrValidation.subtotalDelta)})
-                </p>
-              ) : null}
-
-              {ocrValidation.hasGrandTotalMismatch && ocrValidation.receiptGrandTotal !== null ? (
-                <p className="font-mono-num pl-6 text-[11px]">
-                  Selisih grand total: terhitung {formatRupiah(ocrValidation.computedGrandTotal)} vs
-                  struk {formatRupiah(ocrValidation.receiptGrandTotal)} (
-                  {ocrValidation.grandTotalDelta > 0 ? "+" : ""}
-                  {formatRupiah(ocrValidation.grandTotalDelta)})
-                </p>
-              ) : null}
-
-              {ocrValidation.warnings.length > 0 ? (
+              {subtotalWarning && ocrValidation.receiptSubtotal !== null && (
+                <p className="pl-6">Jumlah item {formatRupiah(totals.subtotal)}, subtotal tercetak {formatRupiah(ocrValidation.receiptSubtotal)}.</p>
+              )}
+              {warnings.length > 0 ? (
                 <ul className="list-disc space-y-1 pl-9 leading-relaxed">
-                  {ocrValidation.warnings.map((warning, idx) => (
+                  {warnings.map((warning, idx) => (
                     <li key={`${idx}-${warning.slice(0, 12)}`}>{warning}</li>
                   ))}
                 </ul>
@@ -605,6 +673,63 @@ export function BillEditorForm({
             </option>
           ))}
         </select>
+        {supportsDetails && participants.length > 1 && (
+          <div className="space-y-2 pt-1">
+            {additionalPayments.length > 0 && (
+              <div className="space-y-3 rounded-xl border border-[var(--border)] bg-[var(--background)] p-3">
+                <div className="flex items-center gap-2 text-sm font-semibold">
+                  <Wallet size={16} strokeWidth={1.5} className="text-[var(--primary)]" />
+                  Pembayaran tambahan
+                </div>
+                {additionalPayments.map((payment, index) => (
+                  <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_44px] items-end gap-2" key={index}>
+                    <div className="min-w-0 space-y-1">
+                      <Label htmlFor={`dp-payer-${index}`} className="text-xs">Pembayar</Label>
+                      <select id={`dp-payer-${index}`} aria-label={`Pembayar tambahan ${index + 1}`}
+                        className="min-h-11 w-full cursor-pointer rounded-[10px] border border-[var(--border-strong)] bg-[var(--card)] px-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary)]"
+                        disabled={isPending} value={payment.participantId}
+                        onChange={e => setPayments(prev => prev.map((p, i) =>
+                          i === index ? { ...p, participantId: e.target.value } : p))}>
+                        {participants.filter(p => p.id === payment.participantId || (p.id !== paidByParticipantId &&
+                          !additionalPayments.some(v => v.participantId === p.id))).map(p =>
+                            <option key={p.id} value={p.id}>{p.name}</option>)}
+                      </select>
+                    </div>
+                    <div className="min-w-0 space-y-1">
+                      <Label htmlFor={`dp-amount-${index}`} className="text-xs">Nominal (Rp)</Label>
+                      <Input id={`dp-amount-${index}`} className="px-2 font-mono-num" inputMode="numeric"
+                        aria-label={`Nominal DP ${index + 1}`} placeholder="0"
+                        value={payment.amount || ""} disabled={isPending}
+                        onChange={e => setPayments(prev => prev.map((p, i) =>
+                          i === index ? { ...p, amount: parseNonNegativeInt(e.target.value) } : p))} />
+                    </div>
+                    <Button type="button" variant="ghost" size="icon" aria-label="Hapus DP" disabled={isPending}
+                      className="text-[var(--owe)]" onClick={() => setPayments(prev => prev.filter((_, i) => i !== index))}>
+                      <Trash2 strokeWidth={1.5} />
+                    </Button>
+                  </div>
+                ))}
+                {invalidPayment ? (
+                  <p role="alert" className="text-xs leading-relaxed text-[var(--warning)]">
+                    Pilih pembayar berbeda dan nominal di antara Rp0 dan total tagihan.
+                  </p>
+                ) : (
+                  <div className="receipt-divider pt-3 flex flex-wrap items-baseline justify-between gap-x-2 text-sm">
+                    <span className="text-[var(--ink-secondary)]">Sisa dibayar {participants.find(p => p.id === paidByParticipantId)?.name}</span>
+                    <RupiahText amount={remainder} className="font-semibold text-[var(--foreground)]" />
+                  </div>
+                )}
+              </div>
+            )}
+            {additionalPayments.length + 1 < participants.length && (
+              <Button type="button" variant="ghost" size="sm" className="text-[var(--primary)]" disabled={isPending} onClick={() => {
+                const next = participants.find(p => p.id !== paidByParticipantId &&
+                  !additionalPayments.some(v => v.participantId === p.id));
+                if (next) setPayments([...additionalPayments, { participantId: next.id, amount: 0 }]);
+              }}><Plus strokeWidth={1.5} /> DP atau pembayar lain</Button>
+            )}
+          </div>
+        )}
       </div>
 
       <div className="space-y-2.5">
@@ -614,7 +739,7 @@ export function BillEditorForm({
             <p className="mt-0.5 text-xs leading-relaxed text-[var(--ink-muted)]">
               {isEditMode
                 ? "Mengedit item lama tetap menjaga pilihan peserta yang sudah ada."
-                : "Isi nama menu, jumlah, dan harga satuan — total otomatis terhitung."}
+                : "Cek jumlah dan harga tiap menu."}
             </p>
           </div>
           <Button
@@ -633,7 +758,7 @@ export function BillEditorForm({
           {items.map((item, idx) => (
             <div
               key={item.localKey}
-              className="space-y-2.5 rounded-xl border border-[var(--border)] bg-[var(--surface-inset)] p-3"
+              className="space-y-2 rounded-xl border border-[var(--border)] bg-[var(--background)] p-3"
             >
               <div className="flex items-center gap-2">
                 <Input
@@ -658,6 +783,14 @@ export function BillEditorForm({
                   </Button>
                 ) : null}
               </div>
+              {item.notes !== undefined && (
+                <div className="space-y-1">
+                  <Label htmlFor={`item-notes-${item.localKey}`} className="text-xs text-[var(--ink-secondary)]">Isi paket</Label>
+                  <Input id={`item-notes-${item.localKey}`} aria-label={`Isi paket ${idx + 1}`}
+                    placeholder="Catatan tambahan" value={item.notes} maxLength={240} disabled={isPending}
+                    onChange={e => handleItemChange(item.localKey, { notes: e.target.value })} />
+                </div>
+              )}
 
               <div className="grid grid-cols-[80px_1fr] gap-2">
                 <div>
@@ -761,6 +894,36 @@ export function BillEditorForm({
                   </button>
                 </div>
               )}
+              {supportsDetails && (
+                <details className="group border-t border-[var(--border)] text-xs">
+                  <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 rounded-md py-2 text-[var(--ink-secondary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary)] [&::-webkit-details-marker]:hidden">
+                    <SlidersHorizontal size={14} strokeWidth={1.5} className="shrink-0" />
+                    <span className="min-w-0 flex-1 font-medium">
+                      {item.sharedFee ? "Biaya bersama" :
+                        [item.isTaxable === false && "Tanpa pajak", item.hasService === false && "Tanpa service"]
+                          .filter(Boolean).join(" · ") || "Atur pajak & biaya"}
+                    </span>
+                    <ChevronDown size={15} strokeWidth={1.5} className="shrink-0 transition-transform group-open:rotate-180 motion-reduce:transition-none" />
+                  </summary>
+                  <div className="space-y-1 border-t border-dashed border-[var(--border)] py-1">
+                    <EditorCheckbox disabled={isPending} checked={!!item.sharedFee}
+                      onChange={checked => handleItemChange(item.localKey, { sharedFee: checked })}>
+                      <span className="font-medium">Biaya bersama</span>
+                      <span className="mt-0.5 block text-xs text-[var(--ink-secondary)]">Di luar pajak, service, dan diskon menu</span>
+                    </EditorCheckbox>
+                    {!item.sharedFee && (
+                      <div className="grid grid-cols-2 gap-3">
+                        {(["isTaxable", "hasService"] as const).map(field => (
+                          <EditorCheckbox key={field} disabled={isPending} checked={item[field] !== false}
+                            onChange={checked => handleItemChange(item.localKey, { [field]: checked })}>
+                            {field === "isTaxable" ? "Kena pajak" : "Kena service"}
+                          </EditorCheckbox>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </details>
+              )}
             </div>
           ))}
         </div>
@@ -796,7 +959,7 @@ export function BillEditorForm({
           <Input
             id="bill-discount"
             inputMode="numeric"
-            value={discountAmount === 0 ? "" : String(discountAmount)}
+            value={baseDiscount === 0 ? "" : String(baseDiscount)}
             placeholder="0"
             onChange={(e) => setDiscountAmount(parseNonNegativeInt(e.target.value))}
             className="font-mono-num"
@@ -831,7 +994,7 @@ export function BillEditorForm({
           </div>
           <button
             type="button"
-            onClick={() => setDiscountAmount(totals.maxAllowedDiscount)}
+            onClick={() => { setUseVoucher(false); setDiscountAmount(totals.maxAllowedDiscount); }}
             className="shrink-0 cursor-pointer font-semibold underline"
           >
             Sesuaikan
@@ -863,10 +1026,40 @@ export function BillEditorForm({
         <div className="receipt-divider my-1.5" />
         <div className="flex justify-between text-sm font-semibold text-[var(--foreground)]">
           <span>Grand total</span>
-          <span className="font-mono-num">{formatRupiah(totals.grandTotal)}</span>
+          <span className="font-mono-num text-lg">{formatRupiah(totals.grandTotal)}</span>
         </div>
       </div>
 
+      {invalidBasis && <p role="alert" className="text-sm text-[var(--warning)]">
+        Ada pajak atau service tanpa item yang dikenai biaya. Periksa pengaturan item.
+      </p>}
+      {duplicate && <p role="alert" className="rounded-xl bg-[var(--warning-soft)] p-3 text-sm text-[var(--warning)]">
+        Ada struk dengan judul, item, dan total yang sama di Room. Pastikan ini pesanan lain.
+      </p>}
+      {ocrValidation && (
+        <div aria-live="polite" className={needsReview
+          ? "rounded-xl border border-[var(--warning-border)] bg-[var(--warning-soft)] p-3 text-sm text-[var(--warning)]"
+          : "flex items-center gap-2 text-sm font-medium text-[var(--primary)]"}>
+          {needsReview ? (
+            <>
+              <div className="flex items-center gap-2 font-semibold">
+                <AlertTriangle size={17} strokeWidth={1.5} />
+                {delta === null ? "Cek total struk" : <>Selisih <RupiahText amount={Math.abs(delta)} /></>}
+              </div>
+              <p className="mt-1 text-xs leading-relaxed">
+                {delta === null ? "Total struk belum terbaca." :
+                  <>Total tercetak <RupiahText amount={printedTotal ?? 0} />. Hitungan {delta > 0 ? "lebih" : "kurang"} dari struk.</>}
+              </p>
+              <div className="mt-2 border-t border-[var(--warning-border)] pt-1">
+                <EditorCheckbox checked={approved} disabled={isPending}
+                  onChange={checked => setApproval(checked ? fingerprint : "")}>
+                  Saya sudah cek dan pakai <RupiahText amount={totals.grandTotal} className="font-semibold" />
+                </EditorCheckbox>
+              </div>
+            </>
+          ) : <><CheckCircle2 size={17} strokeWidth={1.5} /> Total cocok dengan struk.</>}
+        </div>
+      )}
       {errorMessage ? (
         <div
           role="alert"
@@ -889,7 +1082,7 @@ export function BillEditorForm({
         <Button
           type="submit"
           className="flex-1"
-          disabled={stale || isPending || isDiscountExceeded || isGrandTotalNegative}
+          disabled={invalidBasis || invalidPayment || (needsReview && !approved) || stale || isPending || isDiscountExceeded || isGrandTotalNegative}
         >
           {isPending ? (
             <>

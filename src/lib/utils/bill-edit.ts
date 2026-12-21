@@ -7,6 +7,7 @@ export function toEngineBills(bills: BillRecord[]): EngineBill[] {
   return bills.map((bill) => ({
     id: bill.id,
     title: bill.title,
+    additionalPayments: bill.additionalPayments,
     paidByParticipantId: bill.paidByParticipantId,
     subtotal: bill.subtotal,
     taxAmount: bill.taxAmount,
@@ -19,6 +20,7 @@ export function toEngineBills(bills: BillRecord[]): EngineBill[] {
       name: item.name,
       quantity: item.quantity,
       totalPrice: item.totalPrice,
+      isTaxable: item.isTaxable, hasService: item.hasService, sharedFee: item.sharedFee,
       claims: item.claims.map((claim) => ({
         participantId: claim.participantId,
         shareCount: claim.shareCount,

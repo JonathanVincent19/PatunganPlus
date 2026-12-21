@@ -5,7 +5,7 @@ import { consumeRateLimit, extractClientIp } from "@/lib/security/rate-limit";
 import { isDeclaredBodyTooLarge } from "@/lib/security/request-size";
 import { getRoomBySlug } from "@/lib/supabase/room-queries";
 import { roomSlugSchema } from "@/lib/validators/common";
-import { validateReceiptImageBytes, validateReceiptUploadFile } from "@/lib/validators/ocr";
+import { MAX_RECEIPT_BYTES, validateReceiptImageBytes, validateReceiptUploadFile } from "@/lib/validators/ocr";
 
 export const runtime = "nodejs";
 export const maxDuration = 30;
@@ -76,25 +76,23 @@ export async function POST(request: Request) {
       );
     }
 
-    const rawFile = formData.get("image");
-    const fileCheck = validateReceiptUploadFile(rawFile instanceof File ? rawFile : null);
-    if (!fileCheck.ok) {
-      return jsonError(400, "INVALID_FILE", fileCheck.error);
+    const files = formData.getAll("image");
+    if (!files.length || files.length > 4) return jsonError(400, "INVALID_FILE", "Pilih 1–4 foto satu struk.");
+    const images = [];
+    let size = 0;
+    for (const file of files) {
+      const check = validateReceiptUploadFile(file instanceof File ? file : null);
+      if (!check.ok) return jsonError(400, "INVALID_FILE", check.error);
+      size += check.file.size;
+      if (size > MAX_RECEIPT_BYTES) return jsonError(400, "INVALID_FILE", "Total foto maksimal 4 MB.");
+      const bytes = new Uint8Array(await check.file.arrayBuffer());
+      const magic = validateReceiptImageBytes(bytes);
+      if (!magic.ok) return jsonError(400, "INVALID_FILE", magic.error);
+      images.push({ mimeType: magic.mimeType, data: Buffer.from(bytes).toString("base64") });
     }
-
-    const bytes = new Uint8Array(await fileCheck.file.arrayBuffer());
-    const magicCheck = validateReceiptImageBytes(bytes);
-    if (!magicCheck.ok) {
-      return jsonError(400, "INVALID_FILE", magicCheck.error);
-    }
-
-    const base64Image = Buffer.from(bytes).toString("base64");
-
-    const extracted = await extractReceiptWithGemini({
-      base64Image,
-      mimeType: magicCheck.mimeType,
-    });
-
+    const extracted = await extractReceiptWithGemini(images);
+    if (images.length > 1) extracted.warnings = [...extracted.warnings,
+      "Cek sambungan foto agar tidak ada baris yang terlewat atau terhitung dua kali."];
     const reconciled = reconcileOcrResult(extracted);
     if (!reconciled.ok) {
       return jsonError(422, reconciled.code, reconciled.error);

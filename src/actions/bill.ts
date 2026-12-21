@@ -1,5 +1,6 @@
 "use server";
 
+import { requiresDetails, writeBill } from "@/lib/supabase/bill-edit";
 import { revalidatePath } from "next/cache";
 import { formatZodError, type ActionResult } from "@/actions/types";
 import { checkActionRateLimit } from "@/lib/security/action-rate-limit";
@@ -138,6 +139,15 @@ export async function saveBillAction(
         };
       }
     }
+    if (requiresDetails(parsed.data)) {
+      if (parsed.data.billId) return billEditConflict;
+      const result = await writeBill(room.id, parsed.data, !!room.billEditHistory);
+      if (result.ok) {
+        await broadcastRoomUpdate(room.id, "bill", parsed.data.senderClientId);
+        revalidatePath(`/room/${room.slug}`);
+      }
+      return result;
+    }
     const { data: savedBillId, error } = await supabase.rpc("save_bill_atomic", {
       p_room_id: room.id,
       p_bill_id: parsed.data.billId ?? null,
@@ -214,7 +224,7 @@ export async function splitBillItemAction(
     ]));
     const items = [
       ...bill.items.slice(0, index),
-      ...parts.map((part, offset) => ({ ...part, name: item.name, id: offset === 0 ? item.id : undefined })),
+      ...parts.map((part, offset) => ({ ...part, notes: item.notes, sharedFee: item.sharedFee, isTaxable: item.isTaxable, hasService: item.hasService, name: item.name, id: offset === 0 ? item.id : undefined })),
       ...bill.items.slice(index + 1),
     ];
     const result = await persistCheckedBill(snapshot, bill, { ...bill, ...draft, items }, owners);

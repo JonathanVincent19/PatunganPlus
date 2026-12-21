@@ -13,6 +13,10 @@ export const ALLOWED_RECEIPT_MIME_TYPES = [
 export type AllowedReceiptMimeType = (typeof ALLOWED_RECEIPT_MIME_TYPES)[number];
 
 export const ocrLineItemSchema = z.object({
+  isTaxable: z.boolean().optional(),
+  hasService: z.boolean().optional(),
+  sharedFee: z.boolean().optional(),
+  notes: z.string().max(240).optional(),
   name: z
     .string()
     .trim()
@@ -40,6 +44,11 @@ export const ocrLineItemSchema = z.object({
 });
 
 export const geminiReceiptRawSchema = z.object({
+  included: z.array(z.enum(["taxAmount", "serviceCharge", "discountAmount"])).optional(),
+  deliveryFee: z.number().int().nonnegative().optional(),
+  deliveryDiscount: z.number().int().nonnegative().optional(),
+  paymentVoucher: z.number().int().nonnegative().optional(),
+  handwritten: z.boolean().optional(),
   isReceipt: z
     .boolean()
     .describe(
@@ -84,7 +93,7 @@ export const geminiReceiptRawSchema = z.object({
     .int()
     .min(0)
     .describe(
-      "Total potongan/diskon/promo/voucher dalam Rupiah integer POSITIF (mis. -15.000 ditulis 15000). Isi 0 jika tidak ada.",
+      "Potongan global makanan, di luar diskon item, ongkir dan voucher pembayaran, dalam Rupiah integer POSITIF (mis. -15.000 ditulis 15000). Isi 0 jika tidak ada.",
     ),
   roundingAdjustment: z
     .number()
@@ -98,7 +107,7 @@ export const geminiReceiptRawSchema = z.object({
     .min(0)
     .nullable()
     .describe(
-      "Total akhir yang dibayar (Grand Total / Total Bayar / Nett Total) dalam Rupiah integer, atau null jika terpotong.",
+      "Total tagihan sebelum pembayaran, DP, poin atau kembalian (Grand Total / Nett Total) dalam Rupiah integer, atau null jika terpotong.",
     ),
   confidence: z
     .enum(["high", "medium", "low"])
@@ -129,6 +138,9 @@ export interface OcrDraftBill {
 }
 
 export interface OcrValidationSummary {
+  printed?: Partial<Record<"taxAmount" | "serviceCharge" | "discountAmount", number>>;
+  paymentVoucher?: number;
+  reviewWarnings?: string[];
   computedItemsSubtotal: number;
   receiptSubtotal: number | null;
   subtotalDelta: number;
