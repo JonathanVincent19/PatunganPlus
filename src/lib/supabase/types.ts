@@ -109,3 +109,24 @@ export interface BillEditNotice {
   createdAt: string;
   transfers: PaidTransferChange[];
 }
+
+export interface FeedbackRow {
+  id: string;
+  created_at: string;
+  kind: keyof typeof import("@/lib/validators/feedback").kinds;
+  topic: keyof typeof import("@/lib/validators/feedback").topics;
+  message: string;
+  attachment: "none" | "ready";
+  status: keyof typeof import("@/lib/validators/feedback").statuses;
+  priority: keyof typeof import("@/lib/validators/feedback").priorities;
+}
+
+export interface FeedbackDetail extends FeedbackRow {
+  context: keyof typeof import("@/lib/validators/feedback").contexts;
+  error_code: string | null;
+  device: string | null;
+  app_version: string | null;
+  email: string | null;
+  note: string;
+  revision: number;
+}

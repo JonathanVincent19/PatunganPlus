@@ -7,6 +7,7 @@
   },
   "scripts": {
     "dev": "node scripts/local-supabase.mjs",
+    "dev:feedback": "node scripts/feedback-local.mjs",
     "rooms:cleanup": "node scripts/room-cleanup.mjs",
     "build": "next build",
     "start": "next start",
@@ -28,6 +29,7 @@
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "server-only": "^0.0.1",
+    "sharp": "0.35.6",
     "tailwind-merge": "^3.2.0",
     "zod": "^4.6.7"
   },

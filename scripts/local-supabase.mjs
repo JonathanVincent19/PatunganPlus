@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
@@ -27,6 +28,12 @@ export function localEnvironment() {
     NEXT_PUBLIC_SUPABASE_ANON_KEY: status.ANON_KEY,
     SUPABASE_SERVICE_ROLE_KEY: status.SERVICE_ROLE_KEY,
     GEMINI_API_KEY: env.LOCAL_GEMINI_API_KEY ?? "",
+    FEEDBACK_ADMIN_EMAIL: env.LOCAL_FEEDBACK_ADMIN_EMAIL ?? "",
+    FEEDBACK_ADMIN_USER_ID: env.LOCAL_FEEDBACK_ADMIN_USER_ID ?? "",
+    FEEDBACK_RATE_SECRET: env.LOCAL_FEEDBACK_RATE_SECRET || randomBytes(32).toString("hex"),
+    CRON_SECRET: env.LOCAL_CRON_SECRET ?? "",
+    TELEGRAM_BOT_TOKEN: "",
+    TELEGRAM_CHAT_ID: "",
   };
 }
 

@@ -14,6 +14,7 @@ interface BottomSheetProps {
   className?: string;
   /** false: tanpa tombol tutup, klik di luar dan Escape tidak menutup panel. */
   dismissible?: boolean;
+  containFocus?: boolean;
 }
 
 export function BottomSheet({
@@ -24,6 +25,7 @@ export function BottomSheet({
   children,
   className,
   dismissible = true,
+  containFocus = false,
 }: BottomSheetProps) {
   const titleId = React.useId();
   const panelRef = React.useRef<HTMLDivElement>(null);
@@ -34,30 +36,54 @@ export function BottomSheet({
   }, []);
 
   React.useEffect(() => {
-    if (!open) return;
-
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && dismissible) {
-        onClose();
-      }
-    };
-
+    if (!open || !mounted) return;
+    const panel = panelRef.current;
+    const opener = document.activeElement;
     const previousHtmlOverflow = document.documentElement.style.overflow;
     const previousBodyOverflow = document.body.style.overflow;
     document.documentElement.style.overflow = "hidden";
     document.body.style.overflow = "hidden";
-    window.addEventListener("keydown", handleKeyDown);
-
+    if (containFocus) panel?.focus();
     return () => {
       document.documentElement.style.overflow = previousHtmlOverflow;
       document.body.style.overflow = previousBodyOverflow;
-      window.removeEventListener("keydown", handleKeyDown);
+      if (containFocus && opener instanceof HTMLElement) opener.focus({ preventScroll: true });
     };
-  }, [open, onClose, dismissible]);
+  }, [open, mounted, containFocus]);
+
   React.useEffect(() => {
-    if (!open || !mounted || dismissible) return;
-    // Panel wajib diisi: arahkan fokus ke dalam panel supaya pembaca layar langsung masuk.
-    panelRef.current?.focus();
+    if (!open || !mounted) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      const panel = panelRef.current;
+      const dialogs = document.querySelectorAll('[role="dialog"]');
+      if (!panel || dialogs[dialogs.length - 1] !== panel.parentElement) return;
+      if (event.key === "Escape") {
+        // Satu tombol hanya menutup panel teratas, termasuk saat panel langsung dilepas.
+        if (event.defaultPrevented) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        if (dismissible) onClose();
+        return;
+      }
+      if (event.key !== "Tab" || !containFocus) return;
+      const controls = Array.from(panel.querySelectorAll<HTMLElement>(
+        "button:enabled,input:enabled,select:enabled,textarea:enabled,a[href],[tabindex='0']",
+      )).filter(el => el.tabIndex >= 0 && el.getClientRects().length);
+      const first = controls[0];
+      const last = controls.at(-1);
+      const active = document.activeElement;
+      if (!first || !last || !panel.contains(active) || active === panel ||
+          (event.shiftKey ? active === first : active === last)) {
+        event.preventDefault();
+        (event.shiftKey ? last : first)?.focus();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [open, mounted, onClose, dismissible, containFocus]);
+
+  React.useEffect(() => {
+    if (open && mounted && !dismissible) panelRef.current?.focus();
   }, [open, mounted, dismissible]);
 
   if (!open || !mounted) {

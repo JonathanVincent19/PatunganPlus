@@ -1,5 +1,7 @@
 "use client";
 
+import { FeedbackButton } from "@/components/feedback/feedback-sheet";
+
 import * as React from "react";
 import { AlertTriangle, Camera, ImagePlus, Layers, PenLine, RotateCcw } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -286,6 +288,7 @@ export function ReceiptUploadSheet({
             </Button>
           </div>
 
+          {stage === "error" && <FeedbackButton context="scan" code={errorCode} />}
           {stage !== "error" && (
             <div className="flex items-start gap-3 rounded-xl bg-[var(--surface-inset)] p-3">
               <Layers size={18} strokeWidth={1.5} className="mt-0.5 shrink-0 text-[var(--ink-secondary)]" />

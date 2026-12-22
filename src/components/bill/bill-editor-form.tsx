@@ -1,5 +1,7 @@
 "use client";
 
+import { FeedbackButton } from "@/components/feedback/feedback-sheet";
+
 import * as React from "react";
 import { useRouter } from "next/navigation";
 import {
@@ -524,7 +526,10 @@ export function BillEditorForm({
     ["discountAmount", "Diskon", baseDiscount, setDiscountAmount],
   ] as const;
   return (
-    <form onSubmit={handleSubmit} onChangeCapture={() => setApproval("")} className="space-y-4">
+    <form onSubmit={handleSubmit} onChangeCapture={event => {
+      // Panel laporan memakai portal dan tidak mengubah draf struk.
+      if (event.currentTarget.contains(event.target as Node)) setApproval("");
+    }} className="space-y-4">
       {ocrValidation ? (
         <div className="space-y-3">
           <section className="overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--background)]" aria-label="Hasil pindai struk">
@@ -591,6 +596,7 @@ export function BillEditorForm({
               </div>
             )}
           </section>
+          <FeedbackButton context="review" code={needsReview ? "OCR_MISMATCH" : null} />
           {showReceiptPreview && localReceiptUrl && (
             <div className="overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--card)] p-2">
               {/* eslint-disable-next-line @next/next/no-img-element */}

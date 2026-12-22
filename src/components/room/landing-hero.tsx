@@ -1,12 +1,14 @@
 "use client";
 
+import { FeedbackButton } from "@/components/feedback/feedback-sheet";
+
 import * as React from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ArrowRight, Camera, CheckCircle2, Send } from "lucide-react";
 import { BrandLogo } from "@/components/brand/brand-logo";
 import { CreateRoomForm } from "@/components/room/create-room-form";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { RupiahText } from "@/components/ui/rupiah-text";
@@ -84,7 +86,7 @@ export function LandingHero() {
 
     const slug = extractSlugFromInput(roomLinkInput);
     if (!slug) {
-      setOpenRoomError("Masukkan tautan atau kode slug room yang valid (mis. bukber-tim-abc123).");
+      setOpenRoomError("Masukkan tautan atau kode Room yang valid (mis. bukber-tim-abc123).");
       return;
     }
 
@@ -96,16 +98,7 @@ export function LandingHero() {
     <main className="flex min-h-dvh flex-col justify-between px-5 pt-5 pb-[calc(1.5rem+env(safe-area-inset-bottom))]">
       <header className="flex items-center justify-between gap-3">
         <BrandLogo size="sm" />
-        <button
-          type="button"
-          onClick={() => {
-            setOpenRoomError(null);
-            setOpenRoomSheetOpen(true);
-          }}
-          className="inline-flex min-h-11 cursor-pointer items-center rounded-[10px] px-3 text-sm font-medium text-[var(--foreground)] transition-[background-color] duration-150 ease-out hover:bg-[var(--surface-inset)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
-        >
-          Buka room
-        </button>
+        <FeedbackButton context="home" />
       </header>
 
       <section className="my-auto py-6">
@@ -207,16 +200,14 @@ export function LandingHero() {
             Bikin room
           </Button>
 
-          <Link href="/demo" className="block">
-            <Button
-              type="button"
-              variant="outline"
-              size="lg"
-              className="h-13 w-full rounded-xl bg-[var(--card)] text-base font-semibold"
-            >
-              Lihat contoh room
-            </Button>
+          <Link href="/demo" className={cn(buttonVariants({ variant: "outline", size: "lg" }),
+            "h-13 w-full rounded-xl text-base font-semibold")}>
+            Lihat contoh room
           </Link>
+          <button type="button" className="flex min-h-11 w-full items-center justify-center gap-1 rounded-lg text-sm text-[var(--ink-secondary)] focus-visible:outline-[var(--primary)]"
+            onClick={() => { setOpenRoomError(null); setOpenRoomSheetOpen(true); }}>
+            Sudah punya link? <span className="font-semibold text-[var(--primary)]">Buka room</span>
+          </button>
           <Link
             href="/cara-split-bill"
             className="group flex min-h-11 items-center justify-center gap-1 rounded-[10px] text-sm font-medium text-[var(--ink-secondary)] transition-[color] duration-150 ease-out hover:text-[var(--foreground)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
@@ -259,11 +250,11 @@ export function LandingHero() {
         open={openRoomSheetOpen}
         onClose={() => setOpenRoomSheetOpen(false)}
         title="Buka room yang sudah ada"
-        description="Tempel tautan room dari grup WhatsApp atau masukkan kode slug-nya"
+        description="Tempel tautan room dari grup WhatsApp atau masukkan kode Room"
       >
         <form onSubmit={handleOpenExistingRoom} className="space-y-4">
           <div className="space-y-1.5">
-            <Label htmlFor="existing-room-link">Link atau slug room</Label>
+            <Label htmlFor="existing-room-link">Link atau kode Room</Label>
             <Input
               id="existing-room-link"
               placeholder="Contoh: /room/bukber-tim-abc123 atau bukber-tim-abc123"

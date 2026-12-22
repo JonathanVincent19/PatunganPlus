@@ -1,5 +1,7 @@
 "use client";
 
+import { FeedbackButton } from "@/components/feedback/feedback-sheet";
+
 import * as React from "react";
 import { useRouter } from "next/navigation";
 import {
@@ -1454,6 +1456,7 @@ export function RoomShell({
             onCopyWhatsApp={handleCopyWhatsAppSummary}
           />
         ) : null}
+        {!demoMode && <FeedbackButton context="room" />}
       </main>
 
       {toastMessage ? (

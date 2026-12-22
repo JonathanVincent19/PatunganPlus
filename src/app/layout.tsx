@@ -1,6 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import type { ReactNode } from "react";
-import { Analytics } from "@vercel/analytics/next";
+import { SiteAnalytics } from "@/components/site-analytics";
 import { BRAND_CONFIG } from "@/config/brand";
 import { getGoogleSiteVerification, getSiteUrl } from "@/config/site";
 import "./globals.css";
@@ -60,7 +60,7 @@ export default function RootLayout({
       </head>
       <body className="min-h-dvh bg-[var(--background)] text-[var(--foreground)] antialiased">
         <div className="mx-auto min-h-dvh w-full max-w-lg overflow-x-clip">{children}</div>
-        <Analytics />
+        <SiteAnalytics />
       </body>
     </html>
   );

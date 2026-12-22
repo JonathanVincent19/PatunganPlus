@@ -55,11 +55,11 @@ describe("sitemap dan robots", () => {
     ]);
   });
 
-  it("robots menunjuk ke sitemap dan tetap menutup /room/ dan /api/", () => {
+  it("robots menunjuk ke sitemap dan tetap menutup /room/, /api/ dan /admin", () => {
     vi.stubEnv("NEXT_PUBLIC_APP_URL", "https://patungan.example");
     const result = robots();
     expect(result.sitemap).toBe("https://patungan.example/sitemap.xml");
     const rule = Array.isArray(result.rules) ? result.rules[0] : result.rules;
-    expect(rule?.disallow).toEqual(["/room/", "/api/"]);
+    expect(rule?.disallow).toEqual(["/room/", "/api/", "/admin"]);
   });
 });
