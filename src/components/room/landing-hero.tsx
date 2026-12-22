@@ -173,7 +173,9 @@ export function LandingHero() {
           >
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
-              src="/brand/logomark.png"
+              src="/brand/logomark-ui.webp"
+              width={336}
+              height={336}
               alt=""
               className="h-24 w-24 shrink-0 object-contain mix-blend-multiply sm:h-28 sm:w-28"
             />

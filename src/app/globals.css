@@ -44,13 +44,13 @@
     --ring: #047857;
     --radius: 0.75rem;
 
-    --font-heading: "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont,
+    --font-heading: var(--font-jakarta-local, "Plus Jakarta Sans"), ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont,
       "Segoe UI", sans-serif;
-    --font-body: "Plus Jakarta Sans", "Inter", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont,
+    --font-body: var(--font-jakarta-local, "Plus Jakarta Sans"), var(--font-inter-local, "Inter"), ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont,
       "Segoe UI", sans-serif;
-    --font-num: "Inter", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI",
+    --font-num: var(--font-inter-local, "Inter"), ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI",
       sans-serif;
-    --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    --font-mono: var(--font-receipt-local, "IBM Plex Mono"), ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   }
 
   html,

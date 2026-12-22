@@ -32,7 +32,9 @@ export function BrandLogo({ size = "md", className }: BrandLogoProps) {
     >
       {/* eslint-disable-next-line @next/next/no-img-element */}
       <img
-        src="/brand/logomark.png"
+        src="/brand/logomark-ui.webp"
+        width={336}
+        height={336}
         alt=""
         aria-hidden="true"
         className={cn(dims.img, "shrink-0 object-contain mix-blend-multiply")}

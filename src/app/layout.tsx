@@ -1,9 +1,20 @@
 import type { Metadata, Viewport } from "next";
 import type { ReactNode } from "react";
+import { IBM_Plex_Mono, Inter, Plus_Jakarta_Sans } from "next/font/google";
 import { SiteAnalytics } from "@/components/site-analytics";
 import { BRAND_CONFIG } from "@/config/brand";
 import { getGoogleSiteVerification, getSiteUrl } from "@/config/site";
 import "./globals.css";
+
+const jakarta = Plus_Jakarta_Sans({ subsets: ["latin"], display: "swap", variable: "--font-jakarta-local" });
+const inter = Inter({ subsets: ["latin"], display: "swap", variable: "--font-inter-local" });
+const receiptMono = IBM_Plex_Mono({
+  subsets: ["latin"],
+  weight: ["400", "500", "600"],
+  display: "swap",
+  preload: false,
+  variable: "--font-receipt-local",
+});
 
 export const metadata: Metadata = {
   metadataBase: getSiteUrl(),
@@ -48,16 +59,7 @@ export default function RootLayout({
   children: ReactNode;
 }>) {
   return (
-    <html lang="id">
-      <head>
-        <link rel="preconnect" href="https://fonts.googleapis.com" />
-        <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
-        {/* eslint-disable-next-line @next/next/no-page-custom-font */}
-        <link
-          rel="stylesheet"
-          href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"
-        />
-      </head>
+    <html lang="id" className={`${jakarta.variable} ${inter.variable} ${receiptMono.variable}`}>
       <body className="min-h-dvh bg-[var(--background)] text-[var(--foreground)] antialiased">
         <div className="mx-auto min-h-dvh w-full max-w-lg overflow-x-clip">{children}</div>
         <SiteAnalytics />
