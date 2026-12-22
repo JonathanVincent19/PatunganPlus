@@ -26,6 +26,7 @@ export function BrandLogo({ size = "md", className }: BrandLogoProps) {
 
   return (
     <span
+      role="img"
       aria-label={BRAND_CONFIG.name}
       className={cn("inline-flex items-center gap-0.5 select-none", className)}
     >

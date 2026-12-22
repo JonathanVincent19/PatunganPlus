@@ -6,7 +6,7 @@
     --background: #faf7f2;
     --foreground: #1c1a17;
     --ink-secondary: #5f5a52;
-    --ink-muted: #8c857a;
+    --ink-muted: #71695f;
 
     --card: #ffffff;
     --card-foreground: #1c1a17;
@@ -25,7 +25,7 @@
     --secondary: #f2eee6;
     --secondary-foreground: #1c1a17;
     --muted: #f2eee6;
-    --muted-foreground: #8c857a;
+    --muted-foreground: var(--ink-muted);
 
     --owe: #dc2626;
     --owe-soft: #fef2f2;

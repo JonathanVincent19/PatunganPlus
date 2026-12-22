@@ -22,7 +22,7 @@
 | `--background` (Kertas Hangat) | `#FAF7F2` | Surface dasar hangat |
 | `--card` / `--surface-inset` | `#FFFFFF` / `#F2EEE6` | Permukaan kartu struk & input/baris inset |
 | `--border` | `#E7E0D5` | Garis kartu & pemisah |
-| `--foreground` / `--ink-secondary` / `--ink-muted` | `#1C1A17` / `#5F5A52` / `#8C857A` | Teks utama/angka, teks sekunder, metadata |
+| `--foreground` / `--ink-secondary` / `--ink-muted` | `#1C1A17` / `#5F5A52` / `#71695F` | Teks utama/angka, teks sekunder, metadata (minimal 4.5:1 pada paper, card dan inset) |
 | `--owe` / `--destructive` | `#DC2626` | Saldo negatif & aksi hapus |
 
 - **Tipografi:** `Plus Jakarta Sans` (display/heading `700`/`800` `-0.02em` & body UI `400`/`500`/`600`), `Inter` (`tabular-nums` untuk nominal Rupiah), `IBM Plex Mono` (aksen hasil baca struk OCR & metadata).
