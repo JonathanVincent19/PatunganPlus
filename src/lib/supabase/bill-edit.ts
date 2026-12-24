@@ -48,8 +48,8 @@ export async function persistCheckedBill(
 }
 
 export function requiresDetails(draft: SaveBillInput) {
-  return !!draft.additionalPayments?.length || draft.items.some(item =>
-    !!item.notes || item.sharedFee || item.isTaxable === false || item.hasService === false);
+  return !!draft.sen || !!draft.additionalPayments?.length || draft.items.some(item =>
+    item.splitOwners !== undefined || !!item.notes || item.sharedFee || item.isTaxable === false || item.hasService === false);
 }
 
 export async function writeBill(
@@ -60,6 +60,11 @@ export async function writeBill(
   if (!supportsDetails && requiresDetails(draft)) {
     return { ok: false, error: "Fitur rincian struk belum tersedia di server ini." };
   }
+  if (!draft.billId) {
+    draft.items.forEach((item, position) => {
+      if (item.splitOwners) owners.set(position, item.splitOwners);
+    });
+  }
   const totals = computeBillTotals(draft);
   const { data, error } = await getSupabaseAdmin().rpc(supportsDetails ? "save_bill_details" : "edit_bill_checked", {
     p_room_id: roomId,
@@ -67,6 +72,7 @@ export async function writeBill(
     p_revision: draft.expectedRevision ?? null,
     ...(supportsDetails ? { p_payments: draft.additionalPayments ?? [] } : {}),
     p_bill: {
+      sen: draft.sen,
       title: draft.title,
       payer: draft.paidByParticipantId,
       receipt: draft.receiptImagePath ?? null,
@@ -81,6 +87,7 @@ export async function writeBill(
       id: item.id ?? null,
       name: item.name,
       quantity: item.quantity,
+      unit_price_sen: item.unitPriceSen, total_price_sen: item.totalPriceSen,
       unit_price: item.unitPrice,
       total_price: item.totalPrice,
       sort_order: index,

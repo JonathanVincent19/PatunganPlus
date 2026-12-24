@@ -9,16 +9,16 @@ Jika ada beberapa foto, itu potongan SATU struk berurutan dari atas ke bawah. Co
 ATURAN WAJIB FORMAT ANGKA RUPIAH (IDR):
 1. Di Indonesia, tanda titik (.) adalah PEMISAH RIBUAN, bukan desimal: "45.000" = 45000, "125.500" = 125500.
 2. Abaikan angka desimal nol di belakang koma: "45.000,00" atau "45,000.00" = 45000.
-3. Kembalikan seluruh nominal uang sebagai INTEGER Rupiah utuh (jangan pernah menyingkat 45000 menjadi 45).
+3. Kembalikan nominal sebagai teks tanpa pemisah ribuan. Pertahankan pecahan dengan titik desimal, jangan bulatkan. "111,116.29" atau "111.116,29" menjadi "111116.29", "-2.87" tetap "-2.87". Jangan menyingkat 45000 menjadi 45.
 
 ATURAN PEMETAAN KOMPONEN STRUK INDONESIA:
-- items: Hanya daftar makanan, minuman, atau barang yang dibeli. Jangan memasukkan Subtotal, Pajak, Service, Diskon, Pembulatan, Total, Tunai, QRIS, Debit, Credit, Transfer, Kembalian, DPP, No. Meja, atau nama kasir ke dalam items.
+- items: Hanya daftar jasa (termasuk sewa per menit), makanan, minuman, atau barang yang dibeli. Jangan memasukkan Subtotal, Pajak, Service, Diskon, Pembulatan, Total, Tunai, QRIS, Debit, Credit, Transfer, Kembalian, DPP, No. Meja, atau nama kasir ke dalam items.
 - quantity: Integer >= 1. Jika tidak tertulis, isi 1.
-- unitPrice: Harga satuan integer. Jika tidak tertulis jelas, isi Math.floor(totalPrice / quantity).
+- unitPrice: Harga satuan termasuk pecahan pada baris @, bukan notes. Jika tidak tertulis jelas, isi string kosong. Jangan timpa total tercetak dengan hasil kali.
 - totalPrice: Total harga baris item (angka paling kanan pada baris menu). Untuk promo bundle (mis. 3x Dimsum 20.000), isi totalPrice = 20000.
-- taxAmount: Total pajak (PB1, PB 1, PPN, VAT, Tax, Pajak Resto) dalam integer >= 0. Isi 0 jika tidak ada.
-- serviceCharge: Biaya layanan (Service, Svc, SC, Service Charge, Biaya Layanan) dalam integer >= 0. Isi 0 jika tidak ada.
-- discountAmount: Total diskon/promo/voucher/potongan/cashback instan sebagai integer POSITIF (contoh: "-20.000" atau "(20.000)" ditulis 20000). Isi 0 jika tidak ada.
+- taxAmount: Total pajak (PB1, PB 1, PPN, VAT, Tax, Pajak Resto) dalam IDR >= 0. Isi 0 jika tidak ada.
+- serviceCharge: Biaya layanan (Service, Svc, SC, Service Charge, Biaya Layanan) dalam IDR >= 0. Isi 0 jika tidak ada.
+- discountAmount: Total diskon/promo/voucher/potongan/cashback instan sebagai nominal POSITIF (contoh: "-20.000" atau "(20.000)" ditulis 20000). Isi 0 jika tidak ada.
 - roundingAdjustment: Nominal pembulatan POS (Rounding/Pembulatan/Adj). Pertahankan tanda negatif atau positifnya (mis. -4 atau 50). Isi 0 jika tidak ada.
 - subtotal: Nilai Subtotal sebelum pajak/service/diskon jika tertera di struk, atau null jika tidak tertera.
 - grandTotal: Nilai akhir yang dibayar (Grand Total / Total Bayar / Nett Total / Total) jika tertera, atau null jika terpotong.

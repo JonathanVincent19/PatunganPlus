@@ -31,6 +31,8 @@ export interface EngineBillItem {
   isTaxable?: boolean;
   hasService?: boolean;
   sharedFee?: boolean;
+  unitPriceSen?: number;
+  totalPriceSen?: number;
   totalPrice: Rupiah;
   claims: EngineItemClaim[];
 }
@@ -40,6 +42,7 @@ export interface EngineBill {
   title: string;
   additionalPayments?: { participantId: string; amount: number }[];
   paidByParticipantId: string;
+  sen?: import("@/lib/engine/precision").SenCharges;
   subtotal: Rupiah;
   taxAmount: Rupiah;
   serviceCharge: Rupiah;

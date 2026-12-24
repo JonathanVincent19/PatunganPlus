@@ -33,3 +33,13 @@ it("menampilkan dampak berdasarkan transfer yang sudah dibayar", () => {
   expect(getPaidTransferChanges(snapshot, rebuilt).map((entry) => entry.nextAmount))
     .toEqual([null, null, null, null]);
 });
+
+it("melepas rincian sen lama ketika semua nominal hasil edit sudah bulat", () => {
+  const bill = billEditDemo(true).bills[0]!;
+  const previous = {
+    ...bill,
+    sen: { taxAmount: 11, serviceCharge: 0, discountAmount: 0, roundingAdjustment: -11 },
+  };
+  const edited = buildEditedBill(previous, bill, bill.items);
+  expect(edited.sen).toBeUndefined();
+});

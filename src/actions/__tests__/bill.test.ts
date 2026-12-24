@@ -164,3 +164,28 @@ it("menolak DP duplikat, melebihi tagihan atau seluruh item bebas pajak saat ada
   ]) expect((await saveBillAction(input(override))).ok).toBe(false);
   expect(mocks.rpc).not.toHaveBeenCalled();
 });
+
+it("meneruskan sen dan klaim draf baru ke transaksi yang sama", async () => {
+  mocks.getRoomBySlug.mockResolvedValue({...ROOM, ownerId:null, billEditHistory:[]});
+  const owners = [{participantId:PAYER_ID,shareCount:1}];
+  const sen = {taxAmount:0,serviceCharge:0,discountAmount:0,roundingAdjustment:-33};
+  const draft = input({sen, items:[{name:"Menit",quantity:1,unitPrice:983,totalPrice:983,
+    unitPriceSen:98333,totalPriceSen:98333,splitOwners:owners}]});
+  expect(await saveBillAction(draft)).toMatchObject({ok:true});
+  expect(mocks.rpc).toHaveBeenCalledWith("save_bill_details", expect.objectContaining({
+    p_claims:[{position:0,owners}],p_bill:expect.objectContaining({sen,grand_total:983}),
+    p_items:[expect.objectContaining({unit_price_sen:98333,total_price_sen:98333})],
+  }));
+  expect(await saveBillAction({...draft,roundingAdjustment:1})).toMatchObject({ok:false,code:"VALIDATION_ERROR"});
+});
+
+it("menolak edit pecahan pada server lama sebelum ada dukungan sen", async () => {
+  mocks.getRoomBySlug.mockResolvedValue({ ...ROOM, billEditRevision: FILE_UUID });
+  const result = await saveBillAction(input({
+    billId: FILE_UUID,
+    expectedRevision: FILE_UUID,
+    sen: { taxAmount: 25, serviceCharge: 0, discountAmount: 0, roundingAdjustment: -25 },
+  }));
+  expect(result).toMatchObject({ ok: false, error: expect.stringContaining("Draf tetap terbuka") });
+  expect(mocks.rpc).not.toHaveBeenCalled();
+});

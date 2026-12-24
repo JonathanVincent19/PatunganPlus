@@ -17,6 +17,10 @@ import {
 } from "@/lib/validators/participant";
 import { MAX_PARTICIPANTS_PER_ROOM } from "@/lib/validators/limits";
 
+const hostOnly = {
+  ok: false, code: "FORBIDDEN", error: "Hanya Host yang bisa mengatur peserta lain.",
+} as const;
+
 interface DbParticipantIdentityRow {
   id: string;
   name: string;
@@ -70,6 +74,10 @@ export async function upsertParticipantAction(
     }
 
     const editingId = parsed.data.participantId ?? null;
+    if (room.ownerId && !room.hostVerified &&
+        (editingId ? editingId === room.ownerId || editingId !== parsed.data.actorParticipantId : !parsed.data.asSelf)) {
+      return hostOnly;
+    }
     const target = editingId ? roomParticipants.find((p) => p.id === editingId) : null;
     if (editingId && !target) {
       return {
@@ -203,6 +211,7 @@ export async function deleteParticipantAction(
       return rateLimited;
     }
 
+    if (room.ownerId && (!room.hostVerified || room.ownerId === parsed.data.participantId.toLowerCase())) return hostOnly;
     const ownsParticipant = await assertParticipantInRoom(room.id, parsed.data.participantId);
     if (!ownsParticipant) {
       return {
@@ -296,6 +305,7 @@ export async function mergeGuestsAction(input: MergeGuestsInput): Promise<Action
     if (!room || room.billEditRevision !== expectedRevision) {
       return { ok: false, error: "Room berubah. Cek lagi peserta sebelum menggabungkan." };
     }
+    if (room.ownerId && (!room.hostVerified || room.ownerId === source.toLowerCase())) return hostOnly;
     const limited = await checkActionRateLimit("participant", room.id);
     if (limited) return limited;
     const { data, error } = await getSupabaseAdmin().rpc("merge_guest_claims", {

@@ -5,6 +5,11 @@ import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 import { cn } from "@/lib/utils";
 
+// Panel anak dan induk dapat dilepas dalam commit React yang sama.
+let locks = 0;
+let previousHtmlOverflow = "";
+let previousBodyOverflow = "";
+
 interface BottomSheetProps {
   open: boolean;
   onClose: () => void;
@@ -39,14 +44,18 @@ export function BottomSheet({
     if (!open || !mounted) return;
     const panel = panelRef.current;
     const opener = document.activeElement;
-    const previousHtmlOverflow = document.documentElement.style.overflow;
-    const previousBodyOverflow = document.body.style.overflow;
-    document.documentElement.style.overflow = "hidden";
-    document.body.style.overflow = "hidden";
+    if (locks++ === 0) {
+      previousHtmlOverflow = document.documentElement.style.overflow;
+      previousBodyOverflow = document.body.style.overflow;
+      document.documentElement.style.overflow = "hidden";
+      document.body.style.overflow = "hidden";
+    }
     if (containFocus) panel?.focus();
     return () => {
-      document.documentElement.style.overflow = previousHtmlOverflow;
-      document.body.style.overflow = previousBodyOverflow;
+      if (--locks === 0) {
+        document.documentElement.style.overflow = previousHtmlOverflow;
+        document.body.style.overflow = previousBodyOverflow;
+      }
       if (containFocus && opener instanceof HTMLElement) opener.focus({ preventScroll: true });
     };
   }, [open, mounted, containFocus]);
@@ -96,7 +105,10 @@ export function BottomSheet({
       role="dialog"
       aria-modal="true"
       aria-labelledby={titleId}
-      onClick={dismissible ? onClose : undefined}
+      onClick={event => {
+        event.stopPropagation();
+        if (dismissible && event.target === event.currentTarget) onClose();
+      }}
     >
       <div
         ref={panelRef}

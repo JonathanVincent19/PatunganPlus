@@ -39,6 +39,7 @@ beforeAll(async () => {
   await db.exec(read("0006_limit_initial_room_cleanup.sql"));
   await db.exec(read("0007_bill_edit_review.sql"));
   await db.exec(read("0008_receipt_details.sql"));
+  await db.exec(read("0010_receipt_precision_and_host.sql"));
 }, 60_000);
 
 afterAll(async () => {
@@ -414,4 +415,37 @@ it("menggabungkan klaim tanpa melewati batas porsi atau melintasi Room", async (
   await merge(payerId);
   expect((await db.query("select participant_id,share_count from item_claims where room_id=$1",[roomId])).rows)
     .toEqual([{participant_id:payerId,share_count:3}]);
+});
+
+it("0010 menyimpan Host eksplisit, sen dan klaim draf secara atomik", async () => {
+  const participants = [1,2].map(i => ({id:crypto.randomUUID(), name:"P"+i, avatar_color:"amber"}));
+  const host = participants[0]!.id;
+  const guest = participants[1]!.id;
+  const room = (await db.query<{id:string}>(`select create_room_with_host($1,'Test',$2::jsonb,$3) id`,
+    ["room-test-sen",JSON.stringify(participants),"0".repeat(64)])).rows[0]!.id;
+  expect((await db.query("select host_participant_id from rooms where id=$1",[room])).rows)
+    .toEqual([{host_participant_id:host}]);
+  await expect(db.query("delete from participants where id=$1",[host])).rejects.toThrow();
+  const other = await createRoom("room-sen-lain");
+  const sen = {taxAmount:1691844,serviceCharge:1106814,discountAmount:0,roundingAdjustment:-287};
+  const save = (owner: string, total = 186100, id: string | null = null) =>
+    db.query<{id:string}>(`select save_bill_details($1,$2,(select bill_edit_revision from rooms where id=$1),
+      $3::jsonb,$4::jsonb,$5::jsonb,null,'[]') as id`,
+    [room,id,JSON.stringify({title:"Test",payer:host,subtotal:158116,tax:16918,service:11068,
+      discount:0,rounding:total-186102,grand_total:total,sen}),
+    JSON.stringify([{name:"Menit",quantity:113,sort_order:0,unit_price:983,total_price:111116,
+      unit_price_sen:98333,total_price_sen:11111629},
+    {name:"Kopi",quantity:1,sort_order:1,unit_price:47000,total_price:47000}]),
+    JSON.stringify([{position:0,owners:[{participantId:owner,shareCount:2}]}])]);
+  await expect(save(other.payerId)).rejects.toThrow(/INVALID_CLAIMS/);
+  await expect(save(guest,186099)).rejects.toThrow(/INVALID_SEN/);
+  const billId = (await save(guest)).rows[0]!.id;
+  await save(guest,186100,billId);
+  expect((await db.query(`select b.charges_sen,i.unit_price_sen::int,i.total_price_sen::int,c.participant_id,
+    c.share_count,b.grand_total::int from bills b join bill_items i on i.bill_id=b.id
+    left join item_claims c on c.bill_item_id=i.id where b.room_id=$1 and i.sort_order=0`,[room])).rows)
+    .toEqual([{charges_sen:sen,unit_price_sen:98333,total_price_sen:11111629,
+      participant_id:guest,share_count:2,grand_total:186100}]);
+  await db.query("delete from bills where room_id=$1",[room]);
+  await db.query("delete from rooms where id=$1",[room]);
 });

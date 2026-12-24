@@ -1,3 +1,4 @@
+import { projectPrices, projectCharges } from "@/lib/engine/precision";
 import { calculateRoomBalances, type EngineBill } from "@/lib/engine";
 import type { BillItemRecord, BillRecord, PaidTransferChange, RoomSnapshot } from "@/lib/supabase/types";
 import type { BillItemInput } from "@/lib/validators/bill";
@@ -9,6 +10,7 @@ export function toEngineBills(bills: BillRecord[]): EngineBill[] {
     title: bill.title,
     additionalPayments: bill.additionalPayments,
     paidByParticipantId: bill.paidByParticipantId,
+    sen: bill.sen,
     subtotal: bill.subtotal,
     taxAmount: bill.taxAmount,
     serviceCharge: bill.serviceCharge,
@@ -19,6 +21,7 @@ export function toEngineBills(bills: BillRecord[]): EngineBill[] {
       id: item.id,
       name: item.name,
       quantity: item.quantity,
+      totalPriceSen: item.totalPriceSen,
       totalPrice: item.totalPrice,
       isTaxable: item.isTaxable, hasService: item.hasService, sharedFee: item.sharedFee,
       claims: item.claims.map((claim) => ({
@@ -30,10 +33,20 @@ export function toEngineBills(bills: BillRecord[]): EngineBill[] {
 }
 
 export function splitItemPrices(
-  item: Pick<BillItemRecord, "quantity" | "totalPrice">,
+  item: Pick<BillItemRecord, "quantity" | "totalPrice" | "totalPriceSen" | "unitPriceSen">,
   separated: number | "all",
   currentItemCount: number,
-) {
+): Pick<BillItemRecord, "quantity" | "unitPrice" | "totalPrice" | "unitPriceSen" | "totalPriceSen">[] | null {
+  if (item.totalPriceSen != null) {
+    const exact = splitUnits(item.quantity, item.totalPriceSen, separated, currentItemCount);
+    return exact?.map(p => ({ quantity: p.quantity,
+      ...projectPrices(item.unitPriceSen ?? p.unitPrice, p.totalPrice) })) ?? null;
+  }
+  return splitUnits(item.quantity, item.totalPrice, separated, currentItemCount);
+}
+
+function splitUnits(count: number, price: number, separated: number | "all", currentItemCount: number) {
+  const item = { quantity: count, totalPrice: price };
   if (item.quantity < 2 || item.totalPrice <= 0) return null;
   if (separated !== "all" && (!Number.isInteger(separated) || separated < 1 || separated >= item.quantity)) {
     return null;
@@ -58,7 +71,7 @@ export function splitItemPrices(
 export function buildEditedBill(
   bill: BillRecord,
   draft: Pick<BillRecord, "title" | "paidByParticipantId" | "taxAmount" | "serviceCharge" |
-    "discountAmount" | "roundingAdjustment" | "subtotal" | "grandTotal">,
+    "discountAmount" | "sen" | "roundingAdjustment" | "subtotal" | "grandTotal">,
   items: readonly BillItemInput[],
   owners: ReadonlyMap<number, readonly { participantId: string; shareCount: number }[]> = new Map(),
 ): BillRecord {
@@ -66,6 +79,7 @@ export function buildEditedBill(
   return {
     ...bill,
     ...draft,
+    ...(draft.sen ? projectCharges(items, draft.sen) : { sen: undefined }),
     items: items.map((item, sortOrder) => {
       const id = item.id ?? `new-${sortOrder}`;
       const previous = existing.get(id);

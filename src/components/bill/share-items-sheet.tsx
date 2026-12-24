@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { AlertTriangle, Check } from "lucide-react";
 import { AvatarBadge } from "@/components/room/avatar-badge";
+import { exactSubtotal } from "@/lib/engine/precision";
 import { allocateProportional } from "@/lib/engine";
 import { Button } from "@/components/ui/button";
 import { BottomSheet } from "@/components/ui/sheet";
@@ -46,10 +47,11 @@ export function ShareItemsSheet({ target, participants, save, close }: {
       setBusy(false);
     }
   }
+  const precise = rows.some(row => row.totalPriceSen != null);
   const preview = new Map(selected.map(id => [id, 0]));
   if (selected.length) {
     for (const row of rows) {
-      const allocation = allocateProportional(row.totalPrice, selected.map(id => ({ id, weight: 1 })));
+      const allocation = allocateProportional(precise ? row.totalPriceSen ?? row.totalPrice * 100 : row.totalPrice, selected.map(id => ({ id, weight: 1 })));
       for (const id of selected) preview.set(id, (preview.get(id) ?? 0) + (allocation[id] ?? 0));
     }
   }
@@ -65,13 +67,13 @@ export function ShareItemsSheet({ target, participants, save, close }: {
                 {rows.map(row => (
                   <li className="flex items-baseline justify-between gap-3" key={row.id}>
                     <span className="min-w-0 break-words font-medium">{row.name}</span>
-                    <RupiahText amount={row.totalPrice} className="shrink-0 font-semibold" />
+                    <RupiahText amount={row.totalPrice} sen={row.totalPriceSen} className="shrink-0 font-semibold" />
                   </li>
                 ))}
               </ul>
               {rows.length > 1 && (
                 <div className="receipt-divider mt-3 flex justify-between gap-2 pt-3 text-sm font-semibold">
-                  <span>Total biaya</span><RupiahText amount={rows.reduce((sum, row) => sum + row.totalPrice, 0)} />
+                  <span>Total biaya</span><RupiahText sen={exactSubtotal(rows)} />
                 </div>
               )}
             </section>
@@ -117,7 +119,7 @@ export function ShareItemsSheet({ target, participants, save, close }: {
                     <p className="flex flex-wrap items-baseline justify-between gap-x-2 text-sm">
                       <span className="text-[var(--ink-secondary)]">Bagian item / orang</span>
                       <span className="text-base font-semibold text-[var(--foreground)]">
-                        <RupiahText amount={min} />{min !== max && <> – <RupiahText amount={max} /></>}
+                        <RupiahText amount={min} sen={precise ? min : undefined} />{min !== max && <> – <RupiahText amount={max} sen={precise ? max : undefined} /></>}
                       </span>
                     </p>
                   );

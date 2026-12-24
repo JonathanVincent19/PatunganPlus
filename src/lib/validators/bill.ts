@@ -1,3 +1,4 @@
+import { exactSubtotal, projectCharges, wholeIdr } from "@/lib/engine/precision";
 import { z } from "zod";
 import {
   roomSlugSchema,
@@ -27,7 +28,15 @@ export function isReceiptPathForRoom(path: string, roomId: string): boolean {
   return match !== null && match[1] === roomId.toLowerCase();
 }
 
+const senField = z.number().int().nonnegative().max(MAX_RUPIAH_FIELD * 100);
+export const senChargesSchema = z.object({
+  taxAmount: senField, serviceCharge: senField, discountAmount: senField,
+  roundingAdjustment: z.number().int().min(-MAX_ROUNDING_ABS * 100).max(MAX_ROUNDING_ABS * 100),
+});
+
 export const billItemInputSchema = z.object({
+  totalPriceSen: senField.optional(),
+  unitPriceSen: senField.optional(),
   notes: z.string().trim().max(240).optional(),
   isTaxable: z.boolean().optional(),
   hasService: z.boolean().optional(),
@@ -55,6 +64,7 @@ export const saveBillSchema = z
   .object({
     roomSlug: roomSlugSchema,
     billId: uuidSchema.optional(),
+    sen: senChargesSchema.optional(),
     paidByParticipantId: uuidSchema,
     additionalPayments: z.array(z.object({
       participantId: uuidSchema, amount: z.number().int().positive().max(MAX_BILL_GRAND_TOTAL),
@@ -82,6 +92,11 @@ export const saveBillSchema = z
   .superRefine((data, ctx) => {
     const seenItemIds = new Set<string>();
     data.items.forEach((item, index) => {
+      if ((item.totalPriceSen != null || item.unitPriceSen != null) &&
+          (!data.sen || item.unitPriceSen == null || item.totalPriceSen == null ||
+           wholeIdr(item.unitPriceSen) !== item.unitPrice || wholeIdr(item.totalPriceSen) !== item.totalPrice)) {
+        ctx.addIssue({code:"custom", path:["items",index], message:"Periksa pecahan harga item."});
+      }
       if (!item.id) return;
       const normalizedId = item.id.toLowerCase();
       if (seenItemIds.has(normalizedId)) {
@@ -93,6 +108,16 @@ export const saveBillSchema = z
       }
       seenItemIds.add(normalizedId);
     });
+    if (data.sen) {
+      const projected = projectCharges(data.items, data.sen);
+      const gross = exactSubtotal(data.items) + data.sen.taxAmount + data.sen.serviceCharge;
+      const net = gross - data.sen.discountAmount + data.sen.roundingAdjustment;
+      if (data.sen.discountAmount > gross || net < 0 || net > MAX_BILL_GRAND_TOTAL * 100 ||
+          projected.taxAmount !== data.taxAmount || projected.serviceCharge !== data.serviceCharge ||
+          projected.discountAmount !== data.discountAmount || projected.roundingAdjustment !== data.roundingAdjustment) {
+        ctx.addIssue({code:"custom", path:["sen"], message:"Rincian sen tidak cocok dengan total struk."});
+      }
+    }
     const totals = computeBillTotals(data);
     if (
       !Number.isSafeInteger(totals.subtotal) ||
@@ -106,8 +131,8 @@ export const saveBillSchema = z
       });
       return;
     }
-    if ((data.taxAmount && !data.items.some(i => !i.sharedFee && i.isTaxable !== false))
-      || (data.serviceCharge && !data.items.some(i => !i.sharedFee && i.hasService !== false))) {
+    if (((data.sen?.taxAmount ?? data.taxAmount) && !data.items.some(i => !i.sharedFee && i.isTaxable !== false))
+      || ((data.sen?.serviceCharge ?? data.serviceCharge) && !data.items.some(i => !i.sharedFee && i.hasService !== false))) {
       ctx.addIssue({ code: "custom", path: ["items"], message: "Pilih item yang dikenai pajak atau service." });
     }
     const payments = data.additionalPayments ?? [];

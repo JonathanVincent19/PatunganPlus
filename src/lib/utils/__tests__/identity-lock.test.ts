@@ -65,3 +65,10 @@ describe("getActiveParticipantIds", () => {
     expect([...ids].sort()).toEqual(["host", "rani"]);
   });
 });
+
+it("mengabaikan penanda usang dan tidak memberi hak Host dari urutan atau identitas aktif", () => {
+  const base = {demoMode:false, storedHostId:"rani", participants, ownerId:"host"};
+  expect(resolveHostParticipantId({...base, hostVerified:false})).toBeNull();
+  expect(resolveHostParticipantId({...base, hostVerified:true})).toBe("host");
+  expect(resolveHostParticipantId({...base, ownerId:null, storedHostId:"hilang"})).toBeNull();
+});

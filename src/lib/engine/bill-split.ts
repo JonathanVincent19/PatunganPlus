@@ -1,3 +1,4 @@
+import { exactSubtotal, wholeIdr } from "./precision";
 import { allocateProportional } from "./allocate";
 import {
   assertNonNegativeInteger,
@@ -55,6 +56,19 @@ export function calculateBillSplit(
   bill: EngineBill,
   participantIds: readonly string[],
 ): BillSplitResult {
+  if (bill.sen) {
+    const subtotal = exactSubtotal(bill.items);
+    const { taxAmount, serviceCharge, discountAmount, roundingAdjustment } = bill.sen;
+    const grandTotal = subtotal + taxAmount + serviceCharge - discountAmount + roundingAdjustment;
+    if (wholeIdr(grandTotal) !== bill.grandTotal) {
+      throw new FinancialEngineError("GRAND_TOTAL_MISMATCH", "Total sen berbeda dari total struk.");
+    }
+    const exact = calculateBillSplit({
+      ...bill, ...bill.sen, sen: undefined, subtotal, grandTotal,
+      items: bill.items.map(i => ({ ...i, totalPrice: i.totalPriceSen ?? i.totalPrice * 100 })),
+    }, participantIds);
+    return settleSen(exact, bill);
+  }
   const uniqueParticipantIds: string[] = [];
   const participantSet = new Set<string>();
   for (const pid of participantIds) {
@@ -268,5 +282,38 @@ export function calculateBillSplit(
     unclaimedTotal: rawUnclaimedTotal === 0 ? 0 : rawUnclaimedTotal,
     unclaimedItemIds,
     isFullyClaimed: unclaimedItemIds.length === 0,
+  };
+}
+
+/** Bagikan sisa Rupiah sekali dari beban akhir dalam sen, termasuk bagian belum diklaim. */
+function settleSen(exact: BillSplitResult, bill: EngineBill): BillSplitResult {
+  const bucket = UNCLAIMED_BUCKET_ID;
+  const rows = [...Object.values(exact.participantBreakdowns), {
+    participantId: bucket, itemsSubtotal: exact.unclaimedSubtotal, taxShare: exact.unclaimedTax,
+    serviceShare: exact.unclaimedService, discountShare: exact.unclaimedDiscount,
+    total: exact.unclaimedTotal,
+  }];
+  function project(amount: number, field: "itemsSubtotal" | "taxShare" | "serviceShare" | "discountShare" | "total") {
+    return allocateProportional(amount, rows.map(row => ({ id: row.participantId, weight: row[field] })));
+  }
+  const items = project(bill.subtotal, "itemsSubtotal");
+  const tax = project(bill.taxAmount, "taxShare");
+  const service = project(bill.serviceCharge, "serviceShare");
+  const discount = project(bill.discountAmount, "discountShare");
+  const totals = project(bill.grandTotal, "total");
+  function breakdown(id: string) {
+    return {
+      participantId: id, itemsSubtotal: items[id]!, taxShare: tax[id]!, serviceShare: service[id]!,
+      discountShare: discount[id]!, total: totals[id]!,
+      roundingShare: totals[id]! - items[id]! - tax[id]! - service[id]! + discount[id]!,
+    };
+  }
+  const unclaimed = breakdown(bucket);
+  return {
+    ...exact, grandTotal: bill.grandTotal,
+    participantBreakdowns: Object.fromEntries(Object.keys(exact.participantBreakdowns).map(id => [id, breakdown(id)])),
+    unclaimedSubtotal: unclaimed.itemsSubtotal, unclaimedTax: unclaimed.taxShare,
+    unclaimedService: unclaimed.serviceShare, unclaimedDiscount: unclaimed.discountShare,
+    unclaimedRounding: unclaimed.roundingShare, unclaimedTotal: unclaimed.total,
   };
 }

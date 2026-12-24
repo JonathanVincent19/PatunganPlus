@@ -1,4 +1,6 @@
 import "server-only";
+import { verifyRoomHost } from "@/lib/security/room-host";
+import { senChargesSchema } from "@/lib/validators/bill";
 import { getSupabaseAdmin } from "./admin";
 import {
   AVATAR_COLORS,
@@ -14,6 +16,8 @@ import {
 } from "./types";
 
 interface DbRoomRow {
+  host_participant_id?: string | null;
+  host_key_hash?: string | null;
   id: string;
   slug: string;
   title: string;
@@ -45,6 +49,7 @@ interface DbParticipantRow {
 }
 
 interface DbBillRow {
+  charges_sen?: unknown;
   bill_payments?: { participant_id: string; amount: number | string }[];
   id: string;
   room_id: string;
@@ -62,6 +67,8 @@ interface DbBillRow {
 }
 
 interface DbBillItemRow {
+  unit_price_sen?: number | string | null;
+  total_price_sen?: number | string | null;
   shared_fee?: boolean;
   has_service?: boolean;
   notes?: string | null;
@@ -131,6 +138,8 @@ export async function getRoomBySlug(slug: string): Promise<RoomRecord | null> {
   }
 
   return {
+    ownerId: data.host_participant_id,
+    hostVerified: data.host_participant_id ? await verifyRoomHost(data.slug, data.host_key_hash) : false,
     id: data.id,
     slug: data.slug,
     title: data.title,
@@ -259,6 +268,8 @@ export async function getRoomSnapshotBySlug(slug: string, checkRevision = false)
       billId: row.bill_id,
       name: row.name,
       quantity: toSafeInt(row.quantity, "bill_items.quantity"),
+      unitPriceSen: row.unit_price_sen == null ? undefined : toSafeInt(row.unit_price_sen, "unit_price_sen"),
+      totalPriceSen: row.total_price_sen == null ? undefined : toSafeInt(row.total_price_sen, "total_price_sen"),
       unitPrice: toSafeInt(row.unit_price, "bill_items.unit_price"),
       notes: row.notes ?? undefined,
       isTaxable: row.is_taxable,
@@ -280,6 +291,7 @@ export async function getRoomSnapshotBySlug(slug: string, checkRevision = false)
     paidByParticipantId: row.paid_by_participant_id,
     title: row.title,
     hasReceiptImage: Boolean(row.receipt_image_path && row.receipt_image_path.trim().length > 0),
+    sen: row.charges_sen == null ? undefined : senChargesSchema.parse(row.charges_sen),
     subtotal: toSafeInt(row.subtotal, "bills.subtotal"),
     taxAmount: toSafeInt(row.tax_amount, "bills.tax_amount"),
     serviceCharge: toSafeInt(row.service_charge, "bills.service_charge"),

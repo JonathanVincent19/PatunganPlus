@@ -13,3 +13,15 @@ export function formatRupiah(amount: number): string {
 
   return isNegative ? `-Rp ${formatted}` : `Rp ${formatted}`;
 }
+
+export function senInput(sen: number): string {
+  const fraction = Math.abs(sen % 100);
+  return (sen < 0 ? "-" : "") + Math.floor(Math.abs(sen) / 100) +
+    (fraction ? "," + String(fraction).padStart(2, "0") : "");
+}
+
+export function formatSen(sen: number): string {
+  const fraction = Math.abs(sen % 100);
+  return (sen < 0 ? "-" : "") + formatRupiah(Math.floor(Math.abs(sen) / 100)) +
+    (fraction ? "," + String(fraction).padStart(2, "0") : "");
+}

@@ -1,5 +1,6 @@
 "use server";
 
+import { prepareRoomHost } from "@/lib/security/room-host";
 import { randomUUID } from "node:crypto";
 import { revalidatePath } from "next/cache";
 import { headers } from "next/headers";
@@ -46,79 +47,28 @@ export async function createRoomAction(
     const supabase = getSupabaseAdmin();
     const { title, participants } = parsed.data;
 
-    let createdRoom: { id: string; slug: string } | null = null;
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      const slug = generateRoomSlug(title);
-      const { data, error } = await supabase
-        .from("rooms")
-        .insert({ slug, title })
-        .select("id, slug")
-        .single<{ id: string; slug: string }>();
-
-      if (!error && data) {
-        createdRoom = data;
-        break;
-      }
-
-      if (error?.code !== "23505") {
-        return {
-          ok: false,
-          code: "DB_ERROR",
-          error: "Gagal membuat Room baru. Silakan coba lagi.",
-        };
-      }
-    }
-
-    if (!createdRoom) {
-      return {
-        ok: false,
-        code: "SLUG_COLLISION",
-        error: "Gagal menghasilkan URL Room unik. Silakan coba lagi.",
-      };
-    }
-
-    const participantRows = participants.map((participant, index) => ({
+    const hostDigest = await prepareRoomHost();
+    const rows = participants.map((participant, index) => ({
       id: randomUUID(),
-      room_id: createdRoom.id,
       name: participant.name,
       payment_method: participant.paymentMethod,
       payment_account: participant.paymentAccount,
       avatar_color: participant.avatarColor ?? AVATAR_COLORS[index % AVATAR_COLORS.length],
     }));
-
-    const creatorParticipantId = participantRows[0]?.id;
-    if (!creatorParticipantId) {
-      await supabase.from("rooms").delete().eq("id", createdRoom.id);
-      return {
-        ok: false,
-        code: "VALIDATION_ERROR",
-        error: "Minimal masukkan namamu untuk membuat Room.",
-      };
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const slug = generateRoomSlug(title);
+      const { data, error } = await supabase.rpc("create_room_with_host", {
+        p_slug: slug, p_title: title, p_participants: rows, p_host_hash: hostDigest(slug),
+      });
+      if (!error && typeof data === "string") {
+        revalidatePath(`/room/${slug}`);
+        return { ok: true, data: {roomId: data, slug, creatorParticipantId: rows[0]!.id} };
+      }
+      if (error?.code !== "23505") {
+        return { ok: false, code: "DB_ERROR", error: "Gagal membuat Room baru. Silakan coba lagi." };
+      }
     }
-
-    const { error: participantsError } = await supabase
-      .from("participants")
-      .insert(participantRows);
-
-    if (participantsError) {
-      await supabase.from("rooms").delete().eq("id", createdRoom.id);
-      return {
-        ok: false,
-        code: "DB_ERROR",
-        error: "Gagal menyimpan daftar peserta awal.",
-      };
-    }
-
-    revalidatePath(`/room/${createdRoom.slug}`);
-
-    return {
-      ok: true,
-      data: {
-        roomId: createdRoom.id,
-        slug: createdRoom.slug,
-        creatorParticipantId,
-      },
-    };
+    return { ok: false, code: "SLUG_COLLISION", error: "Gagal membuat tautan Room. Coba lagi." };
   } catch {
     return {
       ok: false,

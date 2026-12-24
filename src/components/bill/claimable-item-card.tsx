@@ -42,10 +42,10 @@ export function ClaimableItemCard({
   const shareAmounts = React.useMemo(() => {
     if (item.claims.length === 0) return {};
     return allocateProportional(
-      item.totalPrice,
+      item.totalPriceSen ?? item.totalPrice,
       item.claims.map((c) => ({ id: c.participantId, weight: c.shareCount })),
     );
-  }, [item.claims, item.totalPrice]);
+  }, [item.claims, item.totalPrice, item.totalPriceSen]);
 
   const claimerNames = React.useMemo(() => {
     return item.claims
@@ -143,7 +143,7 @@ export function ClaimableItemCard({
         <div className="flex shrink-0 items-center gap-2.5 pt-0.5">
           {!isUnclaimed ? <AvatarStack participants={claimerStack} maxVisible={4} size="xs" /> : null}
           <RupiahText
-            amount={item.totalPrice}
+            amount={item.totalPrice} sen={item.totalPriceSen}
             className="text-right text-sm font-semibold text-[#1C1A17]"
           />
         </div>
@@ -157,7 +157,7 @@ export function ClaimableItemCard({
           <span className="text-xs font-medium text-[#047857]">
             {myShareAmount !== null ? (
               <>
-                Bagianmu: <RupiahText amount={myShareAmount} className="font-semibold" />
+                Bagianmu: <RupiahText amount={myShareAmount} sen={item.totalPriceSen == null ? undefined : myShareAmount} className="font-semibold" />
               </>
             ) : (
               "Pesananmu"

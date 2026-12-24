@@ -53,6 +53,9 @@ export function ReceiptUploadSheet({
   const cameraInputRef = React.useRef<HTMLInputElement>(null);
   const galleryInputRef = React.useRef<HTMLInputElement>(null);
 
+  const pendingScan = React.useRef<AbortController | null>(null);
+  React.useEffect(() => () => pendingScan.current?.abort(), []);
+
   const [stage, setStage] = React.useState<UploadStage>("idle");
   const [errorMessage, setErrorMessage] = React.useState<string | null>(null);
   const [errorCode, setErrorCode] = React.useState<string | null>(null);
@@ -91,6 +94,9 @@ export function ReceiptUploadSheet({
     }
     setErrorMessage(null);
     setErrorCode(null);
+    pendingScan.current?.abort();
+    const scan = new AbortController();
+    pendingScan.current = scan;
     setStage("compressing");
 
     const localPreview = URL.createObjectURL(rawFile);
@@ -111,6 +117,7 @@ export function ReceiptUploadSheet({
         return;
       }
 
+      if (scan.signal.aborted) return;
       setStage("scanning");
       const formData = new FormData();
       formData.append("roomSlug", roomSlug);
@@ -119,12 +126,14 @@ export function ReceiptUploadSheet({
       const response = await fetch("/api/ocr", {
         method: "POST",
         body: formData,
+        signal: scan.signal,
       });
 
       const payload = (await response.json()) as
         | { ok: true; data: OcrSuccessPayload }
         | { ok: false; error: string; code?: string };
 
+      if (scan.signal.aborted) return;
       if (!response.ok || !payload.ok) {
         setStage("error");
         const serverCode = !payload.ok ? (payload.code ?? null) : null;
@@ -155,6 +164,7 @@ export function ReceiptUploadSheet({
         receiptFile: compressed,
       });
     } catch (error) {
+      if (scan.signal.aborted) return;
       setStage("error");
       if (error instanceof Error && error.message === "IMAGE_DECODE_FAILED") {
         setErrorMessage("Foto belum bisa digabung. Pilih JPG atau PNG, atau pindai satu foto.");

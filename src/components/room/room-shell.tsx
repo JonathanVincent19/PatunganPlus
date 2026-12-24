@@ -1,5 +1,6 @@
 "use client";
 
+import { exactSubtotal } from "@/lib/engine/precision";
 import { FeedbackButton } from "@/components/feedback/feedback-sheet";
 
 import * as React from "react";
@@ -108,6 +109,8 @@ export function RoomShell({
   const [demoCreateSheetOpen, setDemoCreateSheetOpen] = React.useState(false);
   const [demoPromptReason, setDemoPromptReason] = React.useState<string | null>(null);
 
+  const [discard, setDiscard] = React.useState<"close" | "rescan" | null>(null);
+  const [savingBill, setSavingBill] = React.useState(false);
   const [billSheetOpen, setBillSheetOpen] = React.useState(false);
   const [billSheetStep, setBillSheetStep] = React.useState<"upload" | "editor">("upload");
   const [editingRevision, setEditingRevision] = React.useState<string>();
@@ -167,13 +170,16 @@ export function RoomShell({
     const resolvedHostId = resolveHostParticipantId({
       demoMode,
       storedHostId: loadRoomHost(slug),
+      ownerId: roomSnapshot.room.ownerId,
+      hostVerified: roomSnapshot.room.hostVerified,
       participants: roomSnapshot.participants,
     });
     setHostParticipantId(resolvedHostId);
 
     const hasParticipant = (id: string | null) =>
       id !== null && roomSnapshot.participants.some((p) => p.id === id);
-    if (savedId && hasParticipant(savedId)) {
+    const reserved = roomSnapshot.room.ownerId && !resolvedHostId ? roomSnapshot.room.ownerId : null;
+    if (savedId && savedId !== reserved && hasParticipant(savedId)) {
       setActiveParticipantId(savedId);
       hasAutoPromptedSlugRef.current = slug;
     } else if (!demoMode && hasParticipant(resolvedHostId)) {
@@ -182,14 +188,14 @@ export function RoomShell({
       hasAutoPromptedSlugRef.current = slug;
     } else if (!demoMode) {
       setActiveParticipantId((prev) =>
-        prev && roomSnapshot.participants.some((p) => p.id === prev) ? prev : null,
+        prev && prev !== reserved && roomSnapshot.participants.some((p) => p.id === prev) ? prev : null,
       );
       if (hasAutoPromptedSlugRef.current !== roomSnapshot.room.slug) {
         hasAutoPromptedSlugRef.current = roomSnapshot.room.slug;
         setIdentityPickerOpen(true);
       }
     }
-  }, [roomSnapshot.room.slug, roomSnapshot.participants, demoMode]);
+  }, [roomSnapshot.room.slug, roomSnapshot.room.ownerId, roomSnapshot.room.hostVerified, roomSnapshot.participants, demoMode]);
 
   React.useEffect(() => {
     if (roomSnapshot.bills.length === 0) {
@@ -219,8 +225,9 @@ export function RoomShell({
     () => getIdentityState(hostParticipantId, activeParticipant?.id ?? null),
     [hostParticipantId, activeParticipant],
   );
-  const hostParticipant = hostParticipantId
-    ? (participantMap.get(hostParticipantId) ?? null)
+  const ownerId = roomSnapshot.room.ownerId ?? hostParticipantId;
+  const hostParticipant = ownerId
+    ? (participantMap.get(ownerId) ?? null)
     : null;
   const activeParticipantIds = React.useMemo(
     () => getActiveParticipantIds(roomSnapshot.bills),
@@ -392,6 +399,7 @@ export function RoomShell({
   };
 
   const handleSelectIdentity = (participantId: string) => {
+    if (!identityState.isHost && participantId === ownerId) return;
     persistIdentity(participantId);
     setIdentityPickerOpen(false);
     if (pendingClaimItemId) {
@@ -848,7 +856,19 @@ export function RoomShell({
     setBillSheetOpen(true);
   };
 
+  React.useEffect(() => {
+    if (!billSheetOpen || billSheetStep !== "editor") return;
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = true;
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [billSheetOpen, billSheetStep]);
+
   const handleCloseBillSheet = () => {
+    setSavingBill(false);
+    setDiscard(null);
     setBillSheetOpen(false);
     setOcrDraftState(null);
     setEditingBill(null);
@@ -1357,30 +1377,30 @@ export function RoomShell({
                     <div className="space-y-1.5 text-xs">
                       <div className="flex justify-between text-[#5F5A52]">
                         <span>Subtotal</span>
-                        <RupiahText amount={activeBill.subtotal} />
+                        <RupiahText amount={activeBill.subtotal} sen={activeBill.sen && exactSubtotal(activeBill.items)} />
                       </div>
-                      {activeBill.taxAmount > 0 ? (
+                      {(activeBill.sen?.taxAmount ?? activeBill.taxAmount) !== 0 ? (
                         <div className="flex justify-between text-[#5F5A52]">
                           <span>Pajak / PB1</span>
-                          <RupiahText amount={activeBill.taxAmount} />
+                          <RupiahText amount={activeBill.taxAmount} sen={activeBill.sen && activeBill.sen.taxAmount} />
                         </div>
                       ) : null}
-                      {activeBill.serviceCharge > 0 ? (
+                      {(activeBill.sen?.serviceCharge ?? activeBill.serviceCharge) !== 0 ? (
                         <div className="flex justify-between text-[#5F5A52]">
                           <span>Service charge</span>
-                          <RupiahText amount={activeBill.serviceCharge} />
+                          <RupiahText amount={activeBill.serviceCharge} sen={activeBill.sen && activeBill.sen.serviceCharge} />
                         </div>
                       ) : null}
-                      {activeBill.discountAmount > 0 ? (
+                      {(activeBill.sen?.discountAmount ?? activeBill.discountAmount) !== 0 ? (
                         <div className="flex justify-between text-[#047857]">
                           <span>Diskon</span>
-                          <RupiahText amount={-activeBill.discountAmount} />
+                          <RupiahText amount={-activeBill.discountAmount} sen={activeBill.sen && -activeBill.sen.discountAmount} />
                         </div>
                       ) : null}
-                      {activeBill.roundingAdjustment !== 0 ? (
+                      {(activeBill.sen?.roundingAdjustment ?? activeBill.roundingAdjustment) !== 0 ? (
                         <div className="flex justify-between text-[#5F5A52]">
                           <span>Pembulatan</span>
-                          <RupiahText amount={activeBill.roundingAdjustment} />
+                          <RupiahText amount={activeBill.roundingAdjustment} sen={activeBill.sen && activeBill.sen.roundingAdjustment} />
                         </div>
                       ) : null}
                       <div className="receipt-divider my-2" />
@@ -1393,7 +1413,7 @@ export function RoomShell({
                         activeBill.subtotal ? (
                           <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#047857]">
                             <CheckCircle2 className="h-3.5 w-3.5" strokeWidth={1.5} />
-                            Cocok dengan struk
+                            Jumlah item sesuai subtotal
                           </span>
                         ) : (
                           <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#B45309]">
@@ -1418,7 +1438,7 @@ export function RoomShell({
             participants={roomSnapshot.participants}
             bills={roomSnapshot.bills}
             isHost={identityState.isHost}
-            hostParticipantId={hostParticipantId}
+            hostParticipantId={ownerId}
             actorParticipantId={activeParticipant?.id ?? null}
             selfParticipantId={identityState.selfParticipantId}
             onRequireIdentity={() => setIdentityPickerOpen(true)}
@@ -1604,7 +1624,9 @@ export function RoomShell({
 
       <BottomSheet
         open={billSheetOpen}
-        onClose={handleCloseBillSheet}
+        containFocus
+        dismissible={!savingBill}
+        onClose={() => billSheetStep === "editor" ? setDiscard("close") : handleCloseBillSheet()}
         title={
           editingBill
             ? `Edit struk: ${editingBill.title}`
@@ -1654,10 +1676,7 @@ export function RoomShell({
             getSenderClientId={getClientId}
             onRescanRequest={
               !editingBill && ocrDraftState
-                ? () => {
-                    setOcrDraftState(null);
-                    setBillSheetStep("upload");
-                  }
+                ? () => setDiscard("rescan")
                 : undefined
             }
             onViewExistingReceipt={
@@ -1670,15 +1689,33 @@ export function RoomShell({
               handleCloseBillSheet();
               if (!demoMode) void syncNow();
             }}
-            onCancel={() => {
-              handleCloseBillSheet();
-              if (!demoMode) void syncNow();
-            }}
+            onSavingChange={setSavingBill}
+            onCancel={() => setDiscard("close")}
           />
         )}
       </BottomSheet>
 
+      {discard && (
+        <BottomSheet open containFocus title="Buang perubahan struk?" onClose={() => setDiscard(null)}
+          description="Perubahan yang belum disimpan akan hilang.">
+          <div className="flex gap-2">
+            <Button type="button" className="flex-1" onClick={() => setDiscard(null)}>Lanjut edit</Button>
+            <Button type="button" variant="outline" className="flex-1 text-[var(--owe)]" onClick={() => {
+              if (discard === "rescan") {
+                setDiscard(null);
+                setOcrDraftState(null);
+                setBillSheetStep("upload");
+              } else {
+                handleCloseBillSheet();
+                if (!demoMode) void syncNow();
+              }
+            }}>{discard === "rescan" ? "Buang & scan" : "Buang draf"}</Button>
+          </div>
+        </BottomSheet>
+      )}
+
       <BottomSheet
+        containFocus
         open={Boolean(receiptModalUrl)}
         onClose={() => setReceiptModalUrl(null)}
         title="Foto struk asli"

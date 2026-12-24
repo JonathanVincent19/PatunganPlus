@@ -33,7 +33,7 @@ export interface QuickJoinPayload {
 interface IdentityBarProps {
   participants: ParticipantRecord[];
   activeParticipant: ParticipantRecord | null;
-  /** Peserta milik Host, jika browser ini adalah Host. */
+  /** Pemilik Room, terlepas dari identitas aktif. */
   hostParticipant: ParticipantRecord | null;
   isHost: boolean;
   isActingAsOther: boolean;
@@ -185,7 +185,7 @@ export function IdentityBar({
   };
 
   const sameNameSection = sameNameParticipant ? (
-    saidNotMe ? (
+    saidNotMe || (!isHost && sameNameParticipant.id === hostParticipant?.id) ? (
       <div className="rounded-xl border border-[#FCD34D] bg-[#FEF3C7] p-3 text-xs leading-relaxed text-[#92400E]">
         Nama &ldquo;{sameNameParticipant.name}&rdquo; sudah dipakai. Tambahkan inisial atau
         panggilan supaya berbeda, misalnya &ldquo;{sameNameParticipant.name} S&rdquo;.
@@ -328,7 +328,7 @@ export function IdentityBar({
       <div className="space-y-2">
         {participants.map((participant) => {
           const isSelected = participant.id === activeParticipant?.id;
-          const isHostOwn = participant.id === participants[0]?.id;
+          const isHostOwn = participant.id === hostParticipant?.id;
           const isConfirming = confirmPickId === participant.id;
           const isAlreadyActive = activeParticipantIds.has(participant.id);
           return (
@@ -336,7 +336,7 @@ export function IdentityBar({
               <button
                 type="button"
                 onClick={() => handlePickFromRoster(participant.id)}
-                disabled={isJoining}
+                disabled={isJoining || (isHostOwn && !isHost)}
                 aria-expanded={requiresPickConfirmation ? isConfirming : undefined}
                 className={cn(
                   "flex min-h-12 w-full cursor-pointer items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-left transition-[background-color,border-color] duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)] disabled:cursor-not-allowed disabled:opacity-60",
@@ -407,10 +407,12 @@ export function IdentityBar({
         singleInitial
       />
       <span className="truncate text-xs text-[#5F5A52]">
-        {isActingAsOther ? "Bertindak sebagai " : "Kamu sebagai "}
+        <span className={cn("mr-1", isHost && !isActingAsOther && "max-sm:sr-only")}>
+          {isActingAsOther ? "Bantu" : "Kamu sebagai"}
+        </span>
         <strong className="font-semibold text-[#1C1A17]">{activeParticipant.name}</strong>
       </span>
-      {isHost ? <HostBadge /> : null}
+      {isHost && activeParticipant.id === hostParticipant?.id ? <HostBadge /> : null}
     </span>
   ) : null;
 

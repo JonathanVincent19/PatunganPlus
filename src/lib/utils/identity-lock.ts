@@ -6,11 +6,13 @@
  * - Rekening hanya bisa diedit oleh pemiliknya sendiri (Host tidak bisa mengedit rekening
  *   orang lain walau sedang bertindak sebagai orang itu).
  *
- * Semua status ini tersimpan di browser. Server tidak bisa membedakan Host dan tamu.
+ * Room baru memisahkan ID pemilik dari bukti browser yang diverifikasi server.
  */
 
 export interface ResolveHostInput {
   demoMode: boolean;
+  ownerId?: string | null;
+  hostVerified?: boolean;
   /** ID peserta milik Host yang tersimpan di browser ini, jika ada. */
   storedHostId: string | null;
   /** Peserta room, urut dari yang paling awal dibuat. */
@@ -19,14 +21,14 @@ export interface ResolveHostInput {
 
 /**
  * Mengembalikan ID peserta milik Host jika browser ini adalah Host, atau null.
- * Host hanya dikenali dari penanda yang disimpan browser pembuat room. Room yang dibuat
- * sebelum fitur ini tidak punya penanda, jadi di room itu tidak ada Host.
+ * Penanda lokal hanya dipakai untuk kompatibilitas Room lama.
  */
 export function resolveHostParticipantId(input: ResolveHostInput): string | null {
   if (input.demoMode) {
     return input.participants[0]?.id ?? null;
   }
-  return input.storedHostId;
+  const id = input.ownerId ? (input.hostVerified ? input.ownerId : null) : input.storedHostId;
+  return input.participants.some(person => person.id === id) ? id : null;
 }
 
 export interface IdentityState {

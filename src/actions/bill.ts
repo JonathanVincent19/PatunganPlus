@@ -1,5 +1,6 @@
 "use server";
 
+import { projectCharges } from "@/lib/engine/precision";
 import { requiresDetails, writeBill } from "@/lib/supabase/bill-edit";
 import { revalidatePath } from "next/cache";
 import { formatZodError, type ActionResult } from "@/actions/types";
@@ -88,6 +89,9 @@ export async function saveBillAction(
       }
     }
 
+    if ((parsed.data.sen || (!parsed.data.billId && parsed.data.items.some(i => i.splitOwners))) && room.ownerId === undefined) {
+      return { ok: false, error: "Server belum mendukung rincian ini. Draf tetap terbuka." };
+    }
     if (!room.billEditRevision && parsed.data.expectedRevision) return billEditConflict;
     if (parsed.data.billId && room.billEditRevision) {
       const snapshot = await getRoomSnapshotBySlug(room.slug, true);
@@ -227,7 +231,7 @@ export async function splitBillItemAction(
       ...parts.map((part, offset) => ({ ...part, notes: item.notes, sharedFee: item.sharedFee, isTaxable: item.isTaxable, hasService: item.hasService, name: item.name, id: offset === 0 ? item.id : undefined })),
       ...bill.items.slice(index + 1),
     ];
-    const result = await persistCheckedBill(snapshot, bill, { ...bill, ...draft, items }, owners);
+    const result = await persistCheckedBill(snapshot, bill, { ...bill, ...draft, items, ...(bill.sen ? projectCharges(items, bill.sen) : {}) }, owners);
     if (result.ok && "billId" in result.data) {
       await broadcastRoomUpdate(room.id, "bill", draft.senderClientId);
       revalidatePath(`/room/${room.slug}`);

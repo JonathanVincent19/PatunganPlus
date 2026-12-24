@@ -1,4 +1,5 @@
-import { formatRupiah } from "@/lib/formatters/currency";
+import { projectCharges, projectPrices } from "@/lib/engine/precision";
+import { formatRupiah, formatSen } from "@/lib/formatters/currency";
 import {
   MAX_BILL_GRAND_TOTAL,
   MAX_ROUNDING_ABS,
@@ -15,19 +16,20 @@ export type ReconcileOcrResult =
  * hampir pasti salah baca (mis. titik ribuan terlewat), dan akan ditolak saat disimpan.
  */
 function hasOutOfRangeAmount(raw: GeminiReceiptRaw): boolean {
+  const scale = raw.inSen ? 100 : 1;
   const fields = [raw.deliveryFee ?? 0, raw.deliveryDiscount ?? 0, raw.paymentVoucher ?? 0, raw.taxAmount, raw.serviceCharge, raw.discountAmount];
   for (const item of raw.items) {
     fields.push(item.unitPrice, item.totalPrice);
   }
-  if (fields.some((value) => value > MAX_RUPIAH_FIELD)) {
+  if (fields.some((value) => value > scale * MAX_RUPIAH_FIELD)) {
     return true;
   }
-  if (Math.abs(raw.roundingAdjustment) > MAX_ROUNDING_ABS) {
+  if (Math.abs(raw.roundingAdjustment) > scale * MAX_ROUNDING_ABS) {
     return true;
   }
   const itemsTotal = raw.items.reduce((acc, item) => acc + item.totalPrice, 0);
   const reportedTotals = [raw.subtotal ?? 0, raw.grandTotal ?? 0, itemsTotal];
-  return reportedTotals.some((value) => value > MAX_BILL_GRAND_TOTAL);
+  return reportedTotals.some((value) => value > scale * MAX_BILL_GRAND_TOTAL);
 }
 
 /**
@@ -53,6 +55,7 @@ export function reconcileOcrResult(raw: GeminiReceiptRaw): ReconcileOcrResult {
         "Nominal hasil pindai terlalu besar dan kemungkinan salah baca. Foto ulang struk atau isi manual.",
     };
   }
+  const format = raw.inSen ? formatSen : formatRupiah;
   const computedItemsSubtotal = raw.items.reduce((acc, item) => acc + item.totalPrice, 0);
   const keys = ["taxAmount", "serviceCharge", "discountAmount"] as const;
   const printed = Object.fromEntries(keys.filter(k => raw[k] > 0).map(k => [k, raw[k]]));
@@ -98,13 +101,13 @@ export function reconcileOcrResult(raw: GeminiReceiptRaw): ReconcileOcrResult {
   const reviewWarnings = [...warnings];
   if (hasSubtotalMismatch && raw.subtotal !== null) {
     warnings.push(
-      `Jumlah harga item (${formatRupiah(computedItemsSubtotal)}) berbeda ${formatRupiah(Math.abs(subtotalDelta))} dari subtotal struk (${formatRupiah(raw.subtotal)}). Mohon periksa kembali item sebelum menyimpan.`,
+      `Jumlah harga item (${format(computedItemsSubtotal)}) berbeda ${format(Math.abs(subtotalDelta))} dari subtotal struk (${format(raw.subtotal)}). Mohon periksa kembali item sebelum menyimpan.`,
     );
   }
 
   if (hasGrandTotalMismatch && raw.grandTotal !== null) {
     warnings.push(
-      `Hasil hitung total (${formatRupiah(computedGrandTotal)}) berbeda ${formatRupiah(Math.abs(grandTotalDelta))} dari grand total struk (${formatRupiah(raw.grandTotal)}). Mohon cek pajak, service, diskon, atau pembulatan.`,
+      `Hasil hitung total (${format(computedGrandTotal)}) berbeda ${format(Math.abs(grandTotalDelta))} dari grand total struk (${format(raw.grandTotal)}). Mohon cek pajak, service, diskon, atau pembulatan.`,
     );
   }
 
@@ -112,7 +115,7 @@ export function reconcileOcrResult(raw: GeminiReceiptRaw): ReconcileOcrResult {
   const cappedDiscountAmount = Math.min(discountAmount, maxAllowedDiscount);
   if (discountAmount > maxAllowedDiscount) {
     warnings.push(
-      `Nominal diskon (${formatRupiah(discountAmount)}) melebihi total item + pajak + service (${formatRupiah(maxAllowedDiscount)}), sehingga otomatis dibatasi maksimal ${formatRupiah(maxAllowedDiscount)}. Mohon sesuaikan jika diperlukan.`,
+      `Nominal diskon (${format(discountAmount)}) melebihi total item + pajak + service (${format(maxAllowedDiscount)}), sehingga otomatis dibatasi maksimal ${format(maxAllowedDiscount)}. Mohon sesuaikan jika diperlukan.`,
     );
     reviewWarnings.push(warnings[warnings.length - 1]!);
   }
@@ -124,21 +127,27 @@ export function reconcileOcrResult(raw: GeminiReceiptRaw): ReconcileOcrResult {
     cappedDiscountAmount +
     raw.roundingAdjustment;
 
+  const items = raw.inSen ? raw.items.map(i => ({ ...i, ...projectPrices(i.unitPrice, i.totalPrice) })) : raw.items;
+  const projected = raw.inSen ? projectCharges(items, {
+    taxAmount, serviceCharge, discountAmount: cappedDiscountAmount, roundingAdjustment: raw.roundingAdjustment,
+  }) : null;
   return {
     ok: true,
     data: {
       draft: {
         merchantName: raw.merchantName,
         receiptDate: raw.receiptDate,
-        items: raw.items,
+        items,
         subtotal: computedItemsSubtotal,
         taxAmount,
         serviceCharge,
         discountAmount: cappedDiscountAmount,
         roundingAdjustment: raw.roundingAdjustment,
-        grandTotal: Math.max(0, draftComputedGrandTotal),
+        ...projected,
+        grandTotal: Math.max(0, projected?.grandTotal ?? draftComputedGrandTotal),
       },
       validation: {
+        inSen: raw.inSen,
         printed,
         reviewWarnings,
         paymentVoucher: raw.paymentVoucher,

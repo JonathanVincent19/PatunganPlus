@@ -15,14 +15,13 @@ import { PaidEditReview } from "./paid-edit-review";
 export type SplitSelection = Pick<SplitBillItemInput, "separated" | "owners">;
 
 export function SplitItemSheet({
-  item, bill, itemCount, participants, activeParticipantId, embedded = false, confirm, close,
+  item, bill, itemCount, participants, activeParticipantId, confirm, close,
 }: {
   item: BillItemRecord;
   bill?: BillRecord;
   itemCount: number;
   participants: readonly ParticipantRecord[];
   activeParticipantId?: string | null;
-  embedded?: boolean;
   confirm: (selection: SplitSelection, confirmed: boolean) =>
     Promise<ActionResult<{ billId?: string; paidChanges?: PaidTransferChange[] }>>;
   close: () => void;
@@ -91,7 +90,6 @@ export function SplitItemSheet({
   const title = paidChanges.length ? "Pembayaran lunas terdampak" : `Pisahkan ${item.name}`;
   const content = (
       <div className="space-y-3">
-        {embedded && <h3 className="font-semibold">{title}</h3>}
         {paidChanges.length ? (
           <PaidEditReview changes={paidChanges} participants={participants} />
         ) : (
@@ -125,7 +123,7 @@ export function SplitItemSheet({
                 <div className="flex flex-wrap items-baseline justify-between gap-1 text-sm font-semibold">
                   <span>Bagian {index + 1} <span className="text-[var(--ink-secondary)]">×{part.quantity}</span></span>
                   {canPick && !owners[index]?.length && <span className="text-xs font-medium text-[var(--warning)]">Belum dipilih</span>}
-                  <RupiahText amount={part.totalPrice} />
+                  <RupiahText amount={part.totalPrice} sen={part.totalPriceSen} />
                 </div>
                 {canPick && (
                   <div className="mt-2 flex flex-wrap gap-2">
@@ -168,13 +166,12 @@ export function SplitItemSheet({
         {error && <p role="alert" className="text-sm text-[var(--owe)]">{error}</p>}
         {paidChanges.length > 0 && <p className="text-sm text-[var(--ink-secondary)]">Peserta akan melihat perubahan ini di Room.</p>}
         <div className="sticky bottom-0 flex justify-end gap-2 border-t border-[var(--border)] bg-white pt-3">
-          <Button variant="outline" disabled={pending} onClick={close}>{stale ? "Tutup" : "Batal"}</Button>
-          {!stale && <Button className="flex-1" disabled={!parts || pending} onClick={() => void submit()}>
+          <Button type="button" variant="outline" disabled={pending} onClick={close}>{stale ? "Tutup" : "Batal"}</Button>
+          {!stale && <Button type="button" className="flex-1" disabled={!parts || pending} onClick={() => void submit()}>
             {pending ? "Menyimpan…" : paidChanges.length ? "Simpan & beri tahu" : "Pisahkan item"}
           </Button>}
         </div>
       </div>
   );
-  if (embedded) return content;
-  return <BottomSheet open onClose={close} dismissible={!pending} title={title}>{content}</BottomSheet>;
+  return <BottomSheet open containFocus onClose={close} dismissible={!pending} title={title}>{content}</BottomSheet>;
 }

@@ -23,7 +23,7 @@ interface ParticipantsSheetProps {
   bills: BillRecord[];
   /** Browser ini adalah Host (pembuat room). */
   isHost: boolean;
-  /** Peserta milik Host, hanya diketahui di browser Host. */
+  /** Pemilik Room, terpisah dari hak browser. */
   hostParticipantId: string | null;
   /** Identitas yang sedang aktif. */
   actorParticipantId: string | null;
@@ -82,7 +82,7 @@ export function ParticipantsSheet({
   const [confirmDeleteId, setConfirmDeleteId] = React.useState<string | null>(null);
   const [feedbackError, setFeedbackError] = React.useState<string | null>(null);
 
-  const creatorParticipantId = participants[0]?.id ?? null;
+  const creatorParticipantId = hostParticipantId;
   const showsPaymentFields = editorMode === "edit-self";
 
   const payerCounts = React.useMemo(() => {
@@ -189,7 +189,7 @@ export function ParticipantsSheet({
     }
   };
 
-  const creatorName = participants[0]?.name ?? "host";
+  const creatorName = participants.find(p => p.id === hostParticipantId)?.name ?? "pembuat room";
   const editorTitle =
     editorMode === "add"
       ? "Tambah peserta baru"
@@ -273,7 +273,7 @@ export function ParticipantsSheet({
           const isConfirming = confirmDeleteId === participant.id;
           const isDeleting = deletingId === participant.id;
           const hasPaymentInfo = Boolean(participant.paymentMethod || participant.paymentAccount);
-          const isSelf = participant.id === selfParticipantId;
+          const isSelf = participant.id === selfParticipantId && (isHost || participant.id !== hostParticipantId);
           const isCreator = participant.id === creatorParticipantId;
           const canEditName = isSelf || isHost;
           const canDelete =

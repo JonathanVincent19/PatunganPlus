@@ -17,6 +17,24 @@ export function readIdr(value: unknown): number | undefined {
   if (Number.isSafeInteger(amount)) return negative ? -amount : amount;
 }
 
+/** Baca karakter desimal langsung, tanpa perkalian bilangan pecahan JS. */
+export function readSen(value: unknown): number | undefined {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    if (!Number.isInteger(value) && !/^-?\d+\.\d{1,2}$/.test(String(value))) return;
+    value = String(value);
+  }
+  if (typeof value !== "string" || value.length > 64) return;
+  let text = value.trim().replace(/−/g, "-").replace(/,-$/, "").replace(/^(?:Rp\.?|IDR)\s*/i, "");
+  const negative = /^-\s*[^-]+$|^[^-]+-$|^\([^-()]+\)$/.test(text);
+  if (negative) text = text.replace(/^[-(]|[-)]$/g, "").trim().replace(/^Rp\.?\s*/i, "");
+  else text = text.replace(/^\+/, "");
+  if (!/^(?:\d+(?:[.,]\d{1,2})?|\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?)$/.test(text)) return;
+  const fraction = text.match(/[.,](\d{1,2})$/);
+  const digits = text.slice(0, fraction?.index ?? text.length).replace(/[.,]/g, "");
+  const sen = Number(digits + (fraction?.[1] ?? "").padEnd(2, "0"));
+  if (Number.isSafeInteger(sen)) return negative && sen ? -sen : sen;
+}
+
 const voidLabel = /\b(?:void|cancel(?:led)?|batal)\b/i;
 const key = (name: string) => name.replace(voidLabel, "").trim().toLowerCase();
 
@@ -25,10 +43,19 @@ export function normalizeReceipt(input: unknown): unknown {
   if (!record(input) || !Array.isArray(input.items) || input.items.length > 250) return input;
   const warnings: string[] = [];
   const raw: Record<string, unknown> = { merchantName: null, receiptDate: null, confidence: "low", ...input };
-  for (const field of ["subtotal", "grandTotal", "taxAmount", "serviceCharge", "discountAmount", "roundingAdjustment", "paymentVoucher", "deliveryFee", "deliveryDiscount"]) {
+  const fields = ["subtotal", "grandTotal", "taxAmount", "serviceCharge", "discountAmount", "roundingAdjustment", "paymentVoucher", "deliveryFee", "deliveryDiscount"];
+  const fractional = (v: unknown) => !!((readSen(v) ?? 0) % 100);
+  const inSen = fields.some(k => fractional(input[k])) ||
+    input.items.some(i => record(i) && (fractional(i.totalPrice) || fractional(i.unitPrice)));
+  raw.inSen = inSen;
+  const money = inSen ? readSen : (value: unknown) => {
+    const amount = readSen(value);
+    return amount == null ? undefined : amount / 100;
+  };
+  for (const field of fields) {
     const value = raw[field];
     const nullable = field === "subtotal" || field === "grandTotal";
-    const amount = readIdr(value);
+    const amount = money(value);
     if (amount === undefined || (amount < 0 && ["subtotal", "grandTotal", "taxAmount", "serviceCharge", "deliveryFee"].includes(field))) {
       if (value != null) warnings.push("Ada angka yang kurang jelas di bagian total. Cek foto struk.");
       raw[field] = nullable ? null : 0;
@@ -47,8 +74,8 @@ export function normalizeReceipt(input: unknown): unknown {
     if (!name) warnings.push(label + " perlu diberi nama.");
     const count = readIdr(source.quantity);
     const quantity = count && count > 0 && count <= 999 ? count : 1;
-    const total = readIdr(source.totalPrice);
-    const unit = readIdr(source.unitPrice);
+    const total = money(source.totalPrice);
+    const unit = money(source.unitPrice);
     if (voidLabel.test(name)) {
       const matches = items.filter(item => key(String(item.name)) === key(name)
         && item.totalPrice === Math.abs(total ?? 0) && item.quantity === quantity);
@@ -75,7 +102,7 @@ export function normalizeReceipt(input: unknown): unknown {
       sharedFee: typeof source.sharedFee === "boolean" ? source.sharedFee : isSharedFee(name),
       name: name.slice(0, 120) || label, quantity, totalPrice: price,
       unitPrice: unit !== undefined && unit >= 0 ? unit : Math.floor(price / quantity),
-      notes: typeof source.notes === "string" ? source.notes.slice(0, 240) : undefined });
+      notes: typeof source.notes === "string" && !/^\s*@\s*[\d.,]+\s*$/.test(source.notes) ? source.notes.slice(0, 240) : undefined });
   }
   const fee = Number(raw.deliveryFee);
   const reduction = Number(raw.deliveryDiscount);

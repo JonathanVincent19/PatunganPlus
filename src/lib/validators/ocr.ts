@@ -44,6 +44,7 @@ export const ocrLineItemSchema = z.object({
 });
 
 export const geminiReceiptRawSchema = z.object({
+  inSen: z.boolean().optional(),
   included: z.array(z.enum(["taxAmount", "serviceCharge", "discountAmount"])).optional(),
   deliveryFee: z.number().int().nonnegative().optional(),
   deliveryDiscount: z.number().int().nonnegative().optional(),
@@ -128,7 +129,8 @@ export type GeminiReceiptRaw = z.infer<typeof geminiReceiptRawSchema>;
 export interface OcrDraftBill {
   merchantName: string | null;
   receiptDate: string | null;
-  items: OcrLineItem[];
+  items: (OcrLineItem & import("@/lib/engine/precision").SenPrices)[];
+  sen?: import("@/lib/engine/precision").SenCharges;
   subtotal: number;
   taxAmount: number;
   serviceCharge: number;
@@ -138,6 +140,8 @@ export interface OcrDraftBill {
 }
 
 export interface OcrValidationSummary {
+  // Komponen tercetak dan selisih dalam sen untuk struk pecahan.
+  inSen?: boolean;
   printed?: Partial<Record<"taxAmount" | "serviceCharge" | "discountAmount", number>>;
   paymentVoucher?: number;
   reviewWarnings?: string[];
@@ -188,7 +192,14 @@ function stripHeavySchemaConstraints(node: unknown): unknown {
 }
 
 export function getReceiptResponseJsonSchema(): Record<string, unknown> {
-  const schema = z.toJSONSchema(geminiReceiptRawSchema, {
+  const money = z.string().describe("Nominal IDR tanpa pemisah ribuan, pertahankan hingga dua desimal. Contoh 983.33");
+  const wire = geminiReceiptRawSchema.omit({ inSen: true }).extend({
+    items: z.array(ocrLineItemSchema.extend({ unitPrice: money, totalPrice: money })),
+    subtotal: money.nullable(), grandTotal: money.nullable(), taxAmount: money,
+    serviceCharge: money, discountAmount: money, roundingAdjustment: money,
+    deliveryFee: money.optional(), deliveryDiscount: money.optional(), paymentVoucher: money.optional(),
+  });
+  const schema = z.toJSONSchema(wire, {
     reused: "inline",
   });
   return stripHeavySchemaConstraints(schema) as Record<string, unknown>;

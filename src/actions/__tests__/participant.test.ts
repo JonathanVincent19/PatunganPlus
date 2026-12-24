@@ -228,3 +228,22 @@ describe("deleteParticipantAction", () => {
     });
   });
 });
+
+it("tamu tidak bisa menghapus peserta dan Host tidak bisa menghapus pemilik Room", async () => {
+  for (const hostVerified of [false, true]) {
+    mocks.getRoomBySlug.mockResolvedValue({...ROOM, ownerId:RANI_ID, hostVerified});
+    const result = await deleteParticipantAction({roomSlug:ROOM.slug,participantId:hostVerified ? RANI_ID : BUDI_ID});
+    expect(result).toMatchObject({ok:false,code:"FORBIDDEN"});
+  }
+  expect(mocks.assertParticipantInRoom).not.toHaveBeenCalled();
+});
+
+it("menolak tamu yang mengaku sebagai pemilik saat mengubah profil Host", async () => {
+  mocks.getRoomBySlug.mockResolvedValue({ ...ROOM, ownerId: RANI_ID, hostVerified: false });
+  mockRoster([rani, budi]);
+  const result = await upsertParticipantAction({
+    roomSlug: ROOM.slug, participantId: RANI_ID, actorParticipantId: RANI_ID, name: "Baru",
+  });
+  expect(result).toMatchObject({ ok: false, code: "FORBIDDEN" });
+  expect(mocks.from).toHaveBeenCalledTimes(1);
+});
